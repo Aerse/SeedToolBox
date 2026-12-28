@@ -11,6 +11,8 @@
   #suggest div { padding: 3px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
   #suggest div small { opacity: .55; margin-left: 10px; }
   #suggest .hint { font-size: 11px; opacity: .6; padding: 2px 10px 4px; cursor: default; }
+  /* IME preview: drawn over the text it is typed into, so give it a solid background and an underline */
+  .xterm .composition-view { background: #2b2b2b; color: #fff; text-decoration: underline; padding: 0 1px; }
   .xterm-viewport::-webkit-scrollbar { width: 10px; }
   .xterm-viewport::-webkit-scrollbar-thumb { background: rgba(128,128,128,.45); border-radius: 5px; }
 </style>
@@ -23,6 +25,7 @@
 <script src="addon-webgl.js"></script>
 <script src="addon-search.js"></script>
 <script src="addon-web-links.js"></script>
+<script src="addon-unicode11.js"></script>
 <script src="zmodem.js"></script>
 <script>
   const host = window.chrome.webview;
@@ -33,7 +36,12 @@
   const search = new SearchAddon.SearchAddon();
   term.loadAddon(fit);
   term.loadAddon(search);
-  term.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => post({ t: 'link', url: uri })));
+  // A link runs to the first space or full-width character, so text written right after it (e.g. "，页面…") is not part of it
+  const openLink = uri => { const m = /^[a-z][\w+.-]*:[\x21-\x7e]*/i.exec(uri); if (m) post({ t: 'link', url: m[0] }); };
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => openLink(uri)));
+  // OSC 8 hyperlinks (Claude Code prints links this way): xterm.js's default asks with a browser confirm() and
+  // opens a window inside WebView2, which goes nowhere. Open them in the default browser like plain links.
+  term.options.linkHandler = { activate: (e, uri) => openLink(uri), allowNonHttpProtocols: false };
   term.open(document.getElementById('term'));
   // GPU rendering: the default DOM renderer redraws slowly when Claude Code repaints its screen.
   // Falls back to the DOM renderer when WebGL is unavailable or its context is lost.
@@ -42,6 +50,53 @@
     webgl.onContextLoss(() => webgl.dispose());
     term.loadAddon(webgl);
   } catch { }
+
+  // Character widths as Unicode 11, the table Claude Code and other modern TUIs measure with. With the older default
+  // table, emoji and some symbols are one column here but two there, so redraws land off by a column and leave
+  // stale copies of lines behind (e.g. the status line showing twice).
+  try {
+    term.loadAddon(new Unicode11Addon.Unicode11Addon());
+    term.unicode.activeVersion = '11';
+  } catch { }
+
+  // IME preview position. xterm.js puts the composition box at the terminal cursor, but Claude Code hides that cursor
+  // (CSI ?25l) and draws its own as an inverse cell in its input box, leaving the real one parked on the bottom row,
+  // so the preview showed up under the status line. While the cursor is hidden, follow the drawn cursor instead.
+  let cursorHidden = false;
+  const has25 = p => { for (const v of p) if (v === 25 || (Array.isArray(v) && v.includes(25))) return true; return false; };
+  term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, p => { if (has25(p)) cursorHidden = true; return false; });
+  term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, p => { if (has25(p)) cursorHidden = false; return false; });
+
+  /** The lowest inverse cell on screen, which is where Claude Code draws its cursor; null when there is none. */
+  function drawnCursor() {
+    const buf = term.buffer.active, cell = buf.getNullCell();
+    for (let r = term.rows - 1; r >= 0; r--) {
+      const line = buf.getLine(buf.viewportY + r);
+      if (!line) continue;
+      for (let c = 0; c < term.cols; c++)
+        if (line.getCell(c, cell) && cell.isInverse()) return { row: r, col: c };
+    }
+    return null;
+  }
+
+  // Private API, checked so a different xterm.js build just keeps the default behaviour
+  const composition = term._core && term._core._compositionHelper;
+  if (composition && typeof composition.updateCompositionElements === 'function') {
+    const original = composition.updateCompositionElements.bind(composition);
+    composition.updateCompositionElements = function (again) {
+      original(again);
+      if (!this._isComposing || !cursorHidden || !this._compositionView || !this._textarea) return;
+      const at = drawnCursor();
+      const size = this._renderService && this._renderService.dimensions && this._renderService.dimensions.css.cell;
+      if (!at || !size || !size.width) return;
+      const left = at.col * size.width + 'px', top = at.row * size.height + 'px';
+      this._compositionView.style.left = left;
+      this._compositionView.style.top = top;
+      // The textarea is what the IME anchors its candidate window to
+      this._textarea.style.left = left;
+      this._textarea.style.top = top;
+    };
+  }
 
   let copyOnSelect = false, rightClickPaste = true, suggestOn = true;
 
@@ -261,7 +316,7 @@
       case 'clearFind': search.clearDecorations(); break;
       case 'focus': term.focus(); break;
       case 'clear': term.clear(); break;
-      case 'reset': term.reset(); line = ''; break;
+      case 'reset': term.reset(); line = ''; cursorHidden = false; break;
       case 'selectAll': term.selectAll(); break;
       case 'getText': {
         const buf = term.buffer.active, out = [];

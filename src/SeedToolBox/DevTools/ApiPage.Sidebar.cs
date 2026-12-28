@@ -86,7 +86,7 @@ sealed partial class ApiPage
 
     void NewCollection()
     {
-        var name = Ai.AiService.AskText(Owner, "新建集合", "集合名称", "新集合");
+        var name = Views.DialogWindow.AskText(Owner, "新建集合", "集合名称", "新集合");
         if (string.IsNullOrWhiteSpace(name)) return;
         var c = new ApiCollection { Name = name!.Trim() };
         _data.Collections.Add(c);
@@ -166,7 +166,7 @@ sealed partial class ApiPage
         }));
         menu.Items.Add(MenuItem("新建文件夹", () =>
         {
-            var name = Ai.AiService.AskText(Owner, "新建文件夹", "文件夹名称", "新文件夹");
+            var name = Views.DialogWindow.AskText(Owner, "新建文件夹", "文件夹名称", "新文件夹");
             if (string.IsNullOrWhiteSpace(name)) return;
             folder.Folders.Add(new ApiFolder { Name = name!.Trim() });
             _expanded.Add(folder);
@@ -250,7 +250,7 @@ sealed partial class ApiPage
 
     void Rename(string current, Action<string> apply)
     {
-        var name = Ai.AiService.AskText(Owner, "重命名", "新名称", current);
+        var name = Views.DialogWindow.AskText(Owner, "重命名", "新名称", current);
         if (string.IsNullOrWhiteSpace(name)) return;
         apply(name!.Trim());
         Persist();

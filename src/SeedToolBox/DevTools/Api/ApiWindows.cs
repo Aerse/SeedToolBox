@@ -90,7 +90,7 @@ static class ApiDialogs
     public static bool Confirm(Window? owner, string text) =>
         MessageBox.Show(owner!, text, "确认", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
 
-    /// <summary>A read-only text window with a copy button, for code and AI answers.</summary>
+    /// <summary>A read-only text window with a copy button, for generated code.</summary>
     public static void ShowText(Window? owner, string title, string text)
     {
         var box = Ui.Area(wrap: true);

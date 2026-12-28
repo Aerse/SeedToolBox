@@ -56,7 +56,27 @@ sealed class LocalSession : ISession
     public event Action<string?>? Closed;
 
     readonly IntPtr _console;
+    /// <summary>Created by the bundled conpty.dll, so it must be resized and closed through it too.</summary>
+    readonly bool _bundled;
     readonly SafeFileHandle _input, _output;
+
+    /// <summary>Microsoft's current ConPTY from Native\x64 or Native\x86 (conpty.dll, which hosts the session in the
+    /// OpenConsole.exe next to it). The one built into Windows 10 and early Windows 11 mangles Claude Code's redraws:
+    /// lines left behind, the status line twice. Falls back to the built-in one when the DLL is missing or won't load.</summary>
+    static readonly bool UseBundledConPty = LoadBundledConPty();
+
+    static bool LoadBundledConPty()
+    {
+        var dir = Path.Combine(SeedToolBox.Core.AppPaths.Native, Environment.Is64BitProcess ? "x64" : "x86");
+        var dll = Path.Combine(dir, "conpty.dll");
+        if (!File.Exists(dll) || !File.Exists(Path.Combine(dir, "OpenConsole.exe"))) return false;
+        try
+        {
+            if (!NativeLibrary.TryLoad(dll, out var handle)) return false;
+            return NativeLibrary.TryGetExport(handle, "CreatePseudoConsole", out _);
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or DllNotFoundException) { return false; }
+    }
     readonly FileStream _writer;
     readonly Process _process;
     readonly WriteQueue _writes;
@@ -69,7 +89,9 @@ sealed class LocalSession : ISession
     {
         if (!CreatePipe(out var inRead, out _input, IntPtr.Zero, 0) || !CreatePipe(out _output, out var outWrite, IntPtr.Zero, 0))
             throw new Win32Exception();
-        var hr = CreatePseudoConsole(new Coord((short)Math.Max(2, cols), (short)Math.Max(2, rows)), inRead, outWrite, 0, out _console);
+        _bundled = UseBundledConPty;
+        var size = new Coord((short)Math.Max(2, cols), (short)Math.Max(2, rows));
+        var hr = _bundled ? ConptyCreatePseudoConsole(size, inRead, outWrite, 0, out _console) : CreatePseudoConsole(size, inRead, outWrite, 0, out _console);
         inRead.Dispose();
         outWrite.Dispose();
         if (hr != 0) throw new Win32Exception(hr, "无法创建伪终端（需要 Windows 10 1809 或更高版本）");
@@ -120,7 +142,10 @@ sealed class LocalSession : ISession
 
     public void Resize(int cols, int rows)
     {
-        if (IsOpen) ResizePseudoConsole(_console, new Coord((short)Math.Max(2, cols), (short)Math.Max(2, rows)));
+        if (!IsOpen) return;
+        var size = new Coord((short)Math.Max(2, cols), (short)Math.Max(2, rows));
+        if (_bundled) ConptyResizePseudoConsole(_console, size);
+        else ResizePseudoConsole(_console, size);
     }
 
     void Close(string? reason)
@@ -135,7 +160,11 @@ sealed class LocalSession : ISession
         _closed = 1;
         _writes.Complete();
         // Closing the pseudo console ends the shell and makes the reader see end of file.
-        if (_console != IntPtr.Zero) ClosePseudoConsole(_console);
+        if (_console != IntPtr.Zero)
+        {
+            if (_bundled) ConptyClosePseudoConsole(_console);
+            else ClosePseudoConsole(_console);
+        }
         try { _writer.Dispose(); } catch (IOException) { }
         if (wasOpen) Closed?.Invoke(null);
     }
@@ -229,6 +258,13 @@ sealed class LocalSession : ISession
     static extern int ResizePseudoConsole(IntPtr console, Coord size);
     [DllImport("kernel32.dll")]
     static extern void ClosePseudoConsole(IntPtr console);
+    // The bundled conpty.dll, already loaded from Native\<arch> by LoadBundledConPty so the name resolves to it
+    [DllImport("conpty.dll", EntryPoint = "CreatePseudoConsole")]
+    static extern int ConptyCreatePseudoConsole(Coord size, SafeFileHandle input, SafeFileHandle output, uint flags, out IntPtr console);
+    [DllImport("conpty.dll", EntryPoint = "ResizePseudoConsole")]
+    static extern int ConptyResizePseudoConsole(IntPtr console, Coord size);
+    [DllImport("conpty.dll", EntryPoint = "ClosePseudoConsole")]
+    static extern void ConptyClosePseudoConsole(IntPtr console);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
     [DllImport("kernel32.dll", SetLastError = true)]

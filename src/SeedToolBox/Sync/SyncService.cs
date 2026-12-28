@@ -93,8 +93,8 @@ sealed class SyncService
 {
     const string PendingFolderName = "pending";
     static readonly JsonSerializerSettings Json = new() { ObjectCreationHandling = ObjectCreationHandling.Replace };
-    /// <summary>Data files synced as settings, excluding the launcher which has its own switch. AI keys live in PiAgent and never leave the computer.</summary>
-    static readonly string[] SettingsFiles = { "clipboard", "screentools", "module-hotkeys", "ai", "terminal" };
+    /// <summary>Data files synced as settings, excluding the launcher which has its own switch.</summary>
+    static readonly string[] SettingsFiles = { "clipboard", "screentools", "module-hotkeys", "terminal" };
     const string LauncherFile = "launcher";
     const long MaxImageBytes = 8L * 1024 * 1024;
 

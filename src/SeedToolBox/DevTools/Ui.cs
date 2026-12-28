@@ -233,8 +233,8 @@ static class TextFiles
         catch (DecoderFallbackException)
         {
             // Not UTF-8: the system code page (GBK on Chinese Windows)
-            encoding = Encoding.Default;
-            return Encoding.Default.GetString(bytes);
+            encoding = Encoding.GetEncoding(0);
+            return Encoding.GetEncoding(0).GetString(bytes);
         }
     }
 

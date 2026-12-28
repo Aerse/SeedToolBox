@@ -656,10 +656,6 @@ public partial class MainWindow : Window
 
     /// <summary>Lists toolbox tools and pages matching a name, for the "t " prefix.</summary>
     public Func<string, IReadOnlyList<(string Name, Action Open)>>? ToolSearch { get; set; }
-    /// <summary>Asks the AI assistant a question, for the "ai " prefix; null when the assistant is off.</summary>
-    public Action<string>? AskAi { get; set; }
-    /// <summary>Hands a task to the AI automation mode ("ai 帮我…" / "do …").</summary>
-    public Action<string>? AutomateAi { get; set; }
 
     /// <summary>A command read from the whole search text when no prefix matched, e.g. "10分钟后 喝水" for a reminder.</summary>
     public Func<string, SearchCommand?>? TextCommand { get; set; }
@@ -742,29 +738,6 @@ public partial class MainWindow : Window
             var (prefix, rest) = split;
             if (string.Equals(prefix, "f", StringComparison.OrdinalIgnoreCase))
                 list.AddRange(FileCommands(rest));
-            else if ((string.Equals(prefix, "do", StringComparison.OrdinalIgnoreCase)
-                      || string.Equals(prefix, "ai", StringComparison.OrdinalIgnoreCase) && rest.StartsWith("帮我", StringComparison.Ordinal)) && AutomateAi != null)
-            {
-                var automate = AutomateAi;
-                list.Add(rest.Length == 0
-                    ? new SearchCommand("\uE99A", "交给 AI 做", "说出要做的事，例如「把下载文件夹按类型整理」，回车交给 AI 自动化", null)
-                    : new SearchCommand("\uE99A", $"交给 AI 做：{rest}", "回车在 AI 自动化模式里执行，改动会先请你确认", () =>
-                    {
-                        Hide();
-                        automate(rest);
-                    }));
-            }
-            else if (string.Equals(prefix, "ai", StringComparison.OrdinalIgnoreCase) && AskAi != null)
-            {
-                var ask = AskAi;
-                list.Add(rest.Length == 0
-                    ? new SearchCommand("\uE99A", "问 AI", "输入问题，回车在 AI 助手里回答", null)
-                    : new SearchCommand("\uE99A", $"问 AI：{rest}", "回车在 AI 助手里回答", () =>
-                    {
-                        Hide();
-                        ask(rest);
-                    }));
-            }
             else if (string.Equals(prefix, "t", StringComparison.OrdinalIgnoreCase) && ToolSearch != null)
             {
                 foreach (var (name, open) in ToolSearch(rest))

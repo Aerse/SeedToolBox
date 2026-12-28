@@ -116,6 +116,8 @@ public partial class App : Application
     {
         Log.Init(AppPaths.Logs);
         Log.Info("Starting");
+        // GBK and the other ANSI/OEM code pages are not built into .NET 8
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
         DispatcherUnhandledException += OnUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += (_, args) => Log.Error("Unhandled exception", args.ExceptionObject as Exception);
 
@@ -229,38 +231,14 @@ public partial class App : Application
         var sync = new Sync.SyncService(settings, notes, clipboard, main.PrepareSave);
         settingsOptions.Extra.Add(("同步", () => Sync.SyncSettingsSection.Create(sync, () => Restart("Restarting to apply synced settings"))));
         settingsOptions.Extra.Add(("截图与屏幕工具", () => ScreenToolsSettingsSection.Create(screen)));
-        var ai = new Ai.AiService(settings) { OpenSettings = () => toolbox.ShowAndActivate("settings") };
-        ai.Reminders = reminders;
-        reminders.RunTask = ai.RunScheduled;
-        ai.OpenLog = () => toolbox.ShowAndActivate("aiLog");
-        ai.OpenPlugins = () => toolbox.ShowAndActivate("aiPlugins");
-        ai.Notes = notes;
-        ai.Operations = new Ai.Automation.OperationLog(settings)
-        {
-            RemoveReminder = id => { var r = reminders.Items.FirstOrDefault(x => x.Id == id); if (r == null) return false; reminders.Remove(r); return true; },
-            RemoveNote = id => { var n = notes.Data.Notes.FirstOrDefault(x => x.Id == id); if (n == null) return false; notes.Remove(n); return true; },
-        };
-        settingsOptions.Extra.Add(("AI 助手", () => Ai.AiSettingsSection.Create(ai)));
-        screen.AskAiHandler = image => ai.AskImage(image);
-        screen.AutomateHandler = text => ai.AutomateDraft(text);
-        ai.StartCapture = screen.AskAi;
-        main.AskAi = ai.Ask;
-        main.AutomateAi = task => ai.Automate(task);
-        toolbox.AddPage("aiLog", "\uE81C", "AI 操作记录", () => new Ai.Automation.OperationLogPage(ai.Operations));
-        main.AddQuickButton("\uE99A", "AI 助手", () => ai.Open(), () => ai.Settings.OpenHotkey);
         main.AddQuickButton("\uE8FD", "全部工具", () => toolbox.ShowAndActivate());
-        toolbox.AddGroupPage("api", "开发调试", "\uE774", "API 请求", () => new DevTools.ApiPage(prompt => ai.Ready() ? ai.CompleteAsync(prompt) : throw new InvalidOperationException("AI 助手没有开启")));
-        void OpenTerminal() => Terminal.TerminalWindow.Open(prompt => ai.Ready() ? ai.CompleteAsync(prompt) : throw new InvalidOperationException("AI 助手没有开启"));
-        toolbox.AddGroupPage("terminal", "开发调试", "", "终端 / SSH", () => Terminal.TerminalWindow.Launcher(OpenTerminal));
-        main.AddQuickButton("", "终端 / SSH", OpenTerminal);
-        _tray.AddCommand("terminal", "终端 / SSH", OpenTerminal);
+        toolbox.AddGroupPage("api", "开发调试", "\uE774", "API 请求", () => new DevTools.ApiPage());
+        toolbox.AddGroupPage("terminal", "开发调试", "", "终端 / SSH", () => Terminal.TerminalWindow.Launcher(Terminal.TerminalWindow.Open));
+        main.AddQuickButton("", "终端 / SSH", Terminal.TerminalWindow.Open);
+        _tray.AddCommand("terminal", "终端 / SSH", Terminal.TerminalWindow.Open);
         toolbox.AddGroupPage("claude", "开发调试", "", "Claude 工作台", Terminal.ClaudeWorkbench.Launcher);
         main.AddQuickButton("", "Claude 工作台", Terminal.ClaudeWorkbench.Open);
         _tray.AddCommand("claude", "Claude 工作台", Terminal.ClaudeWorkbench.Open);
-        toolbox.AddPage("aiPlugins", "\uEA86", "AI 插件和技能", () => new Ai.Automation.PluginsPage(ai));
-        toolbox.AddTool("ai", "\uE99A", "AI 助手", () => ai.Open(), hide: false);
-        toolbox.AddTool("aiScreenshot", "\uE722", "截图问 AI", () => { if (ai.Ready()) screen.AskAi(); });
-        _tray.AddCommand("ai", "AI 助手", () => ai.Open());
         toolbox.AddFooterPage("settings", "\uE713", "设置", () => new SettingsPage(settingsOptions));
 
         _hotkeys.Add(new HotkeyBinding(TrayIcon.ShowWindowCommand, "呼出主窗口", () => data.Hotkey, v => data.Hotkey = v, main.ToggleFromHotkey));
@@ -279,9 +257,6 @@ public partial class App : Application
         _hotkeys.Add(new HotkeyBinding("ruler", "屏幕标尺", () => screen.Settings.RulerHotkey, v => screen.Settings.RulerHotkey = v, () => RunHidden(screen.Ruler)));
         _hotkeys.Add(new HotkeyBinding("ocr", "识别文字", () => screen.Settings.OcrHotkey, v => screen.Settings.OcrHotkey = v, () => RunHidden(screen.RecognizeText)));
         _hotkeys.Add(new HotkeyBinding("table", "识别表格", () => screen.Settings.TableHotkey, v => screen.Settings.TableHotkey = v, () => RunHidden(screen.RecognizeTable)));
-        _hotkeys.Add(new HotkeyBinding("aiOpen", "打开 AI 助手", () => ai.Settings.OpenHotkey, v => { ai.Settings.OpenHotkey = v; ai.Save(); }, () => ai.Open()));
-        _hotkeys.Add(new HotkeyBinding("aiSelection", "AI 处理选中文字", () => ai.Settings.SelectionHotkey, v => { ai.Settings.SelectionHotkey = v; ai.Save(); }, ai.FromSelection));
-        _hotkeys.Add(new HotkeyBinding("aiScreenshot", "截图问 AI", () => ai.Settings.ScreenshotHotkey, v => { ai.Settings.ScreenshotHotkey = v; ai.Save(); }, () => { if (ai.Ready()) RunHidden(screen.AskAi); }));
         _hotkeys.Add(new HotkeyBinding("qr", "识别二维码", () => screen.Settings.QrHotkey, v => screen.Settings.QrHotkey = v, () => RunHidden(screen.RecognizeQrCodes)));
 
         bool migrateHotkeys = data.HotkeyDefaults < CurrentHotkeyDefaults;

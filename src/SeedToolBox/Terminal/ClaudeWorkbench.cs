@@ -232,8 +232,6 @@ sealed class ClaudeWorkbench : Window
             try { Clipboard.SetText(_data.Shell == "cmd" ? $"cd /d \"{folder.Path}\" && {command}" : $"cd \"{folder.Path}\"; {command}"); } catch (System.Runtime.InteropServices.COMException) { }
         }));
         menu.Items.Add(Item("编辑…", () => EditFolder(folder)));
-        menu.Items.Add(Item("上移", () => Move(folder, -1)));
-        menu.Items.Add(Item("下移", () => Move(folder, 1)));
         menu.Items.Add(Item("删除", () => RemoveFolder(folder)));
         return menu;
     }
@@ -274,7 +272,7 @@ sealed class ClaudeWorkbench : Window
         var existing = _data.Folders.FirstOrDefault(f => string.Equals(f.Path.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
         if (existing != null) { ShowFolder(existing); return; }
         var folder = new ClaudeFolder { Path = path };
-        _data.Folders.Add(folder);
+        _data.Folders.Insert(0, folder);
         ScheduleSave();
         RefreshList();
         OpenTab(folder);
@@ -350,17 +348,6 @@ sealed class ClaudeWorkbench : Window
         return grid;
     }
 
-    void Move(ClaudeFolder folder, int by)
-    {
-        var i = _data.Folders.IndexOf(folder);
-        var j = i + by;
-        if (j < 0 || j >= _data.Folders.Count) return;
-        _data.Folders.RemoveAt(i);
-        _data.Folders.Insert(j, folder);
-        ScheduleSave();
-        RefreshList();
-    }
-
     void RemoveFolder(ClaudeFolder folder)
     {
         if (!ApiDialogs.Confirm(this, $"从列表中删除「{folder.DisplayName}」？它的终端也会关闭，文件夹和会话记录不受影响。")) return;
@@ -406,6 +393,8 @@ sealed class ClaudeWorkbench : Window
             Activate(window.Current ?? window.Tabs[0]);
             return;
         }
+        // Opening a folder moves it to the top, so the most recently opened come first
+        if (_data.Folders.IndexOf(folder) > 0) { _data.Folders.Remove(folder); _data.Folders.Insert(0, folder); ScheduleSave(); }
         // Each comes back resuming its own conversation
         var parked = _data.Parked.Where(t => t.Folder == folder.Id).ToList();
         if (parked.Count == 0) { OpenTab(folder); return; }
@@ -427,7 +416,7 @@ sealed class ClaudeWorkbench : Window
         };
         view.Copy += (_, s) => { if (s.Length > 0) try { Clipboard.SetText(s); } catch (System.Runtime.InteropServices.COMException) { } };
         view.PasteRequested += _ => { try { if (Clipboard.ContainsText()) view.Paste(Clipboard.GetText()); } catch (System.Runtime.InteropServices.COMException) { } };
-        view.Link += (_, url) => { if (url.StartsWith("http://") || url.StartsWith("https://")) try { System.Diagnostics.Process.Start(url); } catch (Exception ex) { Log.Error("Opening a link failed", ex); } };
+        view.Link += (_, url) => { if (url.StartsWith("http://") || url.StartsWith("https://")) try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception ex) { Log.Error("Opening a link failed", ex); } };
         view.SessionClosed += _ => { view.WriteText("\x1b[90m按 Enter 重新启动\x1b[0m\r\n"); RefreshList(); RefreshTabs(); };
         view.Ready += _ => Launch(pane);
         window.Tabs.Add(pane);
@@ -550,6 +539,8 @@ sealed class ClaudeWorkbench : Window
     sealed class FolderWindow
     {
         public ClaudeFolder Folder = null!;
+        /// <summary>When it was opened: tiling and cascading put later windows after earlier ones.</summary>
+        public long Opened;
         public readonly List<Pane> Tabs = new();
         public Pane? Current;
         public Border Frame = null!;
@@ -564,10 +555,12 @@ sealed class ClaudeWorkbench : Window
     int _z;
     const double TitleHeight = 32, MinWindowWidth = 280, MinWindowHeight = 160, WindowGap = 3;
 
+    long _opened;
+
     FolderWindow WindowFor(ClaudeFolder folder)
     {
         if (_windows.TryGetValue(folder, out var window)) return window;
-        window = new FolderWindow { Folder = folder };
+        window = new FolderWindow { Folder = folder, Opened = ++_opened };
         BuildFrame(window);
         _windows[folder] = window;
         _canvas.Children.Add(window.Frame);
@@ -731,7 +724,7 @@ sealed class ClaudeWorkbench : Window
     /// <summary>Lays the open windows out in a grid filling the area, in the order of the folder list.</summary>
     void Tile()
     {
-        var shown = _data.Folders.Where(f => _windows.TryGetValue(f, out var w) && !w.Minimized).Select(f => _windows[f]).ToList();
+        var shown = _windows.Values.Where(w => !w.Minimized).OrderBy(w => w.Opened).ToList();
         var n = shown.Count;
         if (n > 0)
         {
@@ -752,7 +745,7 @@ sealed class ClaudeWorkbench : Window
 
     void Cascade()
     {
-        var shown = _data.Folders.Where(f => _windows.TryGetValue(f, out var w) && !w.Minimized).Select(f => _windows[f]).ToList();
+        var shown = _windows.Values.Where(w => !w.Minimized).OrderBy(w => w.Opened).ToList();
         for (var i = 0; i < shown.Count; i++)
         {
             shown[i].Maximized = false;

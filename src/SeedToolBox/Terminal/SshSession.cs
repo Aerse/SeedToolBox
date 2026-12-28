@@ -34,7 +34,6 @@ sealed class SshConnection : IDisposable
     readonly List<IDisposable> _chain = new();
     ConnectionInfo _info = null!;
     string _endpoint = "";
-    string? _systemInfo;
     int _disposed;
     int _authRound; // keyboard-interactive rounds on the connection being made
 
@@ -180,19 +179,6 @@ sealed class SshConnection : IDisposable
         using var cmd = Client.CreateCommand(command);
         cmd.CommandTimeout = TimeSpan.FromSeconds(timeoutSeconds);
         return cmd.Execute();
-    }
-
-    /// <summary>"Linux 5.15 x86_64, Ubuntu 22.04" or similar, for the assistant.</summary>
-    public string SystemInfo()
-    {
-        if (_systemInfo != null) return _systemInfo;
-        try
-        {
-            var text = Run("uname -srm; (. /etc/os-release 2>/dev/null && echo \"$PRETTY_NAME\"); echo \"$SHELL\"", 5);
-            _systemInfo = string.Join(", ", text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0));
-        }
-        catch (Exception ex) when (ex is SshException or InvalidOperationException) { _systemInfo = "Linux"; }
-        return _systemInfo;
     }
 
     public bool IsConnected => _disposed == 0 && Client is { IsConnected: true };

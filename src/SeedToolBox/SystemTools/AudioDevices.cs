@@ -16,7 +16,7 @@ static class AudioDevices
     const int Render = 0, Capture = 1, Active = 1;
     static Guid _context = Guid.Empty;
 
-    /// <summary>One per thread (the page and the AI tools call from the UI thread and the pool); kept, since every volume step needs one.</summary>
+    /// <summary>One per thread (the page calls from the UI thread and the pool); kept, since every volume step needs one.</summary>
     [ThreadStatic] static IMMDeviceEnumerator? _enumerator;
 
     static IMMDeviceEnumerator Enumerator() => _enumerator ??= (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();

@@ -84,7 +84,7 @@ static class SyncSettingsSection
             },
         };
         body.Children.Add(Ui.Row(Label("同步内容"), what));
-        body.Children.Add(Spaced(Hint("AI 的 API Key 不会同步。启动器项目和设置从云端下载后，重启程序才生效")));
+        body.Children.Add(Spaced(Hint("启动器项目和设置从云端下载后，重启程序才生效")));
 
         var interval = new ComboBox { Width = 160 };
         foreach (var minutes in Intervals) interval.Items.Add(minutes > 0 ? $"每 {minutes} 分钟" : "只在手动时");

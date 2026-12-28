@@ -14,6 +14,20 @@ static class DialogWindow
     public static Button OkButton(string text = "确定") => new() { Content = text, IsDefault = true, MinWidth = 88, Margin = new Thickness(8, 0, 0, 0) };
     public static Button CancelButton(string text = "取消") => new() { Content = text, IsCancel = true, MinWidth = 88, Margin = new Thickness(8, 0, 0, 0) };
 
+    /// <summary>Asks for a line of text; null when cancelled.</summary>
+    public static string? AskText(Window? owner, string title, string hint, string initial)
+    {
+        var box = new TextBox { Text = initial, Style = TextBoxStyle, Width = 380, Margin = new Thickness(0, 10, 0, 0) };
+        var body = new StackPanel { Margin = new Thickness(16), Children = { new TextBlock { Text = hint, TextWrapping = TextWrapping.Wrap, MaxWidth = 380 }, box } };
+        var ok = OkButton();
+        var window = Create(title, body, ok, CancelButton());
+        if (owner != null) { window.Owner = owner; window.WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+        else window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        ok.Click += (_, _) => window.DialogResult = true;
+        window.Loaded += (_, _) => { box.Focus(); box.SelectAll(); };
+        return window.ShowDialog() == true ? box.Text : null;
+    }
+
     /// <summary>Theme font and background for resizable tool windows that keep the system title bar.</summary>
     public static void ApplyTheme(Window window)
     {

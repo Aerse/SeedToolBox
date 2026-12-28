@@ -7,7 +7,7 @@ using Newtonsoft.Json.Linq;
 
 namespace SeedToolBox.DevTools.Api;
 
-/// <summary>Postman collections and environments (v2.0 and v2.1), cURL commands and AI-written requests.</summary>
+/// <summary>Postman collections and environments (v2.0 and v2.1), and cURL commands.</summary>
 static class ApiImport
 {
     const string Schema = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
@@ -529,53 +529,5 @@ static class ApiImport
             }
         }
         return i;
-    }
-
-    // AI
-
-    /// <summary>A request from the assistant's JSON answer; headers may be an object or "Name: value" lines.</summary>
-    public static ApiRequest? ParseAi(string answer)
-    {
-        int start = answer.IndexOf('{'), end = answer.LastIndexOf('}');
-        if (start < 0 || end <= start) return null;
-        try
-        {
-            var o = JObject.Parse(answer.Substring(start, end - start + 1));
-            var url = (string?)o["url"] ?? "";
-            if (url.Length == 0) return null;
-            var method = ((string?)o["method"] ?? "GET").ToUpperInvariant();
-            var r = new ApiRequest
-            {
-                Name = (string?)o["name"] is { Length: > 0 } n ? n : method + " " + url,
-                Method = method,
-                Url = url,
-                Params = UrlParams.Parse(url),
-                Headers = o["headers"] is JObject h
-                    ? h.Properties().Select(p => new KeyValue { Key = p.Name, Value = Text(p.Value) }).ToList()
-                    : o["headers"] is JArray list ? Rows(list) : ApiStore.TextHeaders(Text(o["headers"])),
-            };
-            var body = o["body"] is JObject or JArray ? o["body"]!.ToString(Formatting.Indented) : Text(o["body"]);
-            if (body.Length > 0)
-            {
-                var t = body.TrimStart();
-                r.Body = new ApiBody { Mode = BodyModes.Raw, Raw = body.Replace("\r\n", "\n").Replace("\n", "\r\n"), Language = t.StartsWith("{") || t.StartsWith("[") ? "json" : t.StartsWith("<") ? "xml" : "text" };
-            }
-            var tests = Text(o["tests"]);
-            if (tests.Length > 0) r.TestScript = tests.Replace("\r\n", "\n").Replace("\n", "\r\n");
-            return r;
-        }
-        catch (JsonException) { return null; }
-    }
-
-    /// <summary>Script text from an AI answer, without a ``` fence around it.</summary>
-    public static string StripFence(string answer)
-    {
-        var t = answer.Trim();
-        int fence = t.IndexOf("```", StringComparison.Ordinal);
-        if (fence < 0) return t;
-        int lineEnd = t.IndexOf('\n', fence);
-        int close = lineEnd < 0 ? -1 : t.IndexOf("```", lineEnd, StringComparison.Ordinal);
-        if (lineEnd < 0) return t;
-        return (close < 0 ? t.Substring(lineEnd + 1) : t.Substring(lineEnd + 1, close - lineEnd - 1)).Trim().Replace("\r\n", "\n").Replace("\n", "\r\n");
     }
 }

@@ -107,7 +107,7 @@ static class TerminalImport
         // Xshell writes UTF-16 LE with a BOM; older versions use the ANSI code page.
         var text = bytes.Length > 1 && bytes[0] == 0xFF && bytes[1] == 0xFE ? Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2)
             : bytes.Length > 2 && bytes[0] == 0xEF && bytes[1] == 0xBB ? Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3)
-            : Encoding.Default.GetString(bytes);
+            : Encoding.GetEncoding(0).GetString(bytes);
         var section = "";
         foreach (var raw in text.Split('\n'))
         {

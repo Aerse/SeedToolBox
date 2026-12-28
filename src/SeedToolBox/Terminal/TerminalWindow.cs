@@ -25,7 +25,7 @@ sealed class TerminalWindow : Window
         return panel;
     }
 
-    public static void Open(Func<string, Task<string>>? ai)
+    public static void Open()
     {
         if (_open != null)
         {
@@ -33,17 +33,17 @@ sealed class TerminalWindow : Window
             _open.Activate();
             return;
         }
-        _open = new TerminalWindow(ai);
+        _open = new TerminalWindow();
         _open.Show();
         _open.Activate();
     }
 
-    TerminalWindow(Func<string, Task<string>>? ai)
+    TerminalWindow()
     {
         Title = "终端 / SSH";
         MinWidth = 720;
         MinHeight = 420;
-        _page = new TerminalPage(ai);
+        _page = new TerminalPage();
         Content = _page;
         DialogWindow.ApplyTheme(this);
 

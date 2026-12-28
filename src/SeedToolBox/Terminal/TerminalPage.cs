@@ -80,7 +80,6 @@ sealed partial class TerminalPage : DockPanel, IConnectPrompts
     static readonly SolidColorBrush BrandText = ApiUi.Frozen(0x22, 0x9A, 0x50);
     static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
-    readonly Func<string, Task<string>>? _ai;
     readonly TerminalData _data;
     readonly List<ShellProfile> _shells;
     readonly List<Session> _sessions = new();
@@ -98,9 +97,8 @@ sealed partial class TerminalPage : DockPanel, IConnectPrompts
     IEnumerable<Tab> AllTabs => _sessions.SelectMany(s => s.Tabs);
     Pane? ActivePane => _session?.Current?.Active;
 
-    public TerminalPage(Func<string, Task<string>>? ai)
+    public TerminalPage()
     {
-        _ai = ai;
         _data = TerminalStore.Load();
         _shells = LocalSession.DetectShells();
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
@@ -261,7 +259,6 @@ sealed partial class TerminalPage : DockPanel, IConnectPrompts
         Item(pane?.View.IsLogging == true ? "停止记录会话日志" : "开始记录会话日志", ToggleLog, pane != null);
         menu.Items.Add(new Separator());
         Item("端口转发…", ShowTunnels, pane?.Host is { IsSsh: true });
-        Item("AI 生成命令…", () => AiGenerate());
         menu.Items.Add(new Separator());
         var import = new MenuItem { Header = "导入主机" };
         var source = ImportMenu();
@@ -467,7 +464,6 @@ sealed partial class TerminalPage : DockPanel, IConnectPrompts
     void DropConnection(Session s)
     {
         StopTunnels(s);
-        if (s.Connection != null) _systemInfo.Remove(s.Connection);
         s.Connection?.Dispose();
         s.Connection = null;
         s.PendingCancel?.Cancel();
@@ -952,8 +948,6 @@ sealed partial class TerminalPage : DockPanel, IConnectPrompts
         Item("清屏", () => pane.View.Clear());
         Item("重置终端", () => pane.View.Reset());
         menu.Items.Add(new Separator());
-        Item("用 AI 解释" + (selection.Length > 0 ? "选中内容" : "最近的输出"), () => AiExplain(pane, selection));
-        Item("AI 生成命令…", () => AiGenerate());
         Item("存为命令片段…", () => SaveSnippet(selection), selection.Length > 0);
         menu.Items.Add(new Separator());
         Item("新建终端", () => NewTerminal(pane.Tab.Session));

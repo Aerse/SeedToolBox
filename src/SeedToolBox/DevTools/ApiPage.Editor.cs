@@ -55,12 +55,10 @@ sealed partial class ApiPage
         var nameRow = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
         var actions = Ui.Row(
             Ui.Button("保存", () => { if (_current != null) SaveTab(_current); }, accent: false),
-            Ui.Button("代码", ShowCode),
-            Ui.Button("AI 生成", AiGenerate));
+            Ui.Button("代码", ShowCode));
         actions.Margin = new Thickness(8, 0, 0, 0);
         ((Button)actions.Children[0]).ToolTip = "Ctrl+S";
         ((Button)actions.Children[1]).ToolTip = "把请求生成 cURL、fetch、Python、C# 等代码";
-        ((Button)actions.Children[2]).ToolTip = "用一句话描述请求，让 AI 写出来";
         DockPanel.SetDock(actions, Dock.Right);
         nameRow.Children.Add(actions);
         _name.ToolTip = "请求名称";
@@ -386,34 +384,5 @@ sealed partial class ApiPage
     void ShowCode()
     {
         if (PrepareCurrent() is { } p) ApiDialogs.Code(Owner, p);
-    }
-
-    // ---------- AI ----------
-
-    async Task<string?> AskAi(string prompt, string busy)
-    {
-        if (_ai == null) { Ui.SetStatus(_status, "AI 助手没有开启", true); return null; }
-        Ui.SetStatus(_status, busy);
-        try { return await _ai(prompt); }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or TaskCanceledException or System.ComponentModel.Win32Exception)
-        {
-            Ui.SetStatus(_status, "AI 出错：" + ex.Message, true);
-            return null;
-        }
-    }
-
-    async void AiGenerate()
-    {
-        var want = Ai.AiService.AskText(Owner, "AI 生成请求", "用一句话描述要发的请求，例如「用 POST 给 httpbin 发一个带 name 和 age 的 JSON，并检查返回 200」", "");
-        if (string.IsNullOrWhiteSpace(want)) return;
-        var vars = string.Join("、", (ActiveEnvironment?.Variables ?? new List<KeyValue>()).Concat(_data.Globals).Where(v => v.Key.Length > 0).Select(v => "{{" + v.Key + "}}").Distinct());
-        var prompt = "根据描述写一个 HTTP 请求。只回答一个 JSON 对象，不要解释，字段：name（简短中文名）、method、url、headers（对象）、body（字符串或 JSON，没有就空字符串）、tests（Postman 风格的 pm.test 测试脚本，可以为空）。"
-                     + (vars.Length > 0 ? "\n可以用的变量：" + vars : "") + "\n描述：" + want;
-        var answer = await AskAi(prompt, "AI 正在写请求…");
-        if (answer == null) return;
-        var r = ApiImport.ParseAi(answer);
-        if (r == null) { Ui.SetStatus(_status, "AI 的回答里没有可用的请求", true); return; }
-        OpenTab(null, r);
-        Ui.SetStatus(_status, "AI 写好了，检查后发送");
     }
 }

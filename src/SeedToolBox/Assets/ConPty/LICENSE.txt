@@ -1,0 +1,2 @@
+Microsoft.Windows.Console.ConPTY 1.25.261109001 (https://github.com/microsoft/terminal), MIT License
+Copyright (c) Microsoft Corporation.

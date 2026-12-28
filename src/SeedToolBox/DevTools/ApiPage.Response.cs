@@ -49,8 +49,6 @@ sealed partial class ApiPage
             Ui.Button("保存到文件", SaveResponse),
             Ui.Button("存为示例", SaveExample),
             Ui.Button("复制", () => { if (_current?.Result?.Response is { } r) Clipboard.SetText(r.Text); }),
-            Ui.Button("AI 解释", AiExplain),
-            Ui.Button("AI 写测试", AiTests),
             layout);
         var title = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 12, 0), Children = { new TextBlock { Text = "响应", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center }, _statusCode, _timing } };
         DockPanel.SetDock(title, Dock.Left);
@@ -321,7 +319,7 @@ sealed partial class ApiPage
     {
         if (_current?.Result?.Response is not { } r) return;
         if (_current.Saved == null) { Ui.SetStatus(_status, "先把请求保存到集合，才能存示例", true); return; }
-        var name = Ai.AiService.AskText(Owner, "存为示例", "示例名称", $"{r.Status} {r.Reason}".Trim());
+        var name = Views.DialogWindow.AskText(Owner, "存为示例", "示例名称", $"{r.Status} {r.Reason}".Trim());
         if (string.IsNullOrWhiteSpace(name)) return;
         _current.Saved.Examples.Add(new ApiExample
         {
@@ -350,28 +348,5 @@ sealed partial class ApiPage
         foreach (var h in r.Headers) sb.AppendLine($"{h.Key}: {Mask(h.Key, h.Value)}");
         sb.AppendLine().Append(r.Text.Length > bodyLimit ? r.Text.Substring(0, bodyLimit) + "\n…（后面省略）" : r.Text);
         return sb.ToString();
-    }
-
-    async void AiExplain()
-    {
-        if (_current?.Result is not { Response: not null, Request: not null } result) return;
-        var answer = await AskAi("用中文简要解释这次 HTTP 请求和响应：状态码意味着什么，响应里的关键字段，有没有错误或可疑的地方，以及怎么改进。\n\n" + Exchange(result, 6000), "AI 正在分析响应…");
-        if (answer == null) return;
-        Ui.SetStatus(_status, "");
-        ApiDialogs.ShowText(Owner, "AI 解释响应", answer);
-    }
-
-    async void AiTests()
-    {
-        var tab = _current;
-        if (tab?.Result is not { Response: not null, Request: not null } result) return;
-        var answer = await AskAi("根据这次请求和响应，写 Postman 风格的测试脚本：用 pm.test 和 pm.expect 检查状态码、响应时间、关键字段的存在和类型。只回答 JavaScript 代码，不要解释。\n\n" + Exchange(result, 6000), "AI 正在写测试…");
-        if (answer == null || _current != tab) return;
-        var code = ApiImport.StripFence(answer);
-        tab.Draft.TestScript = tab.Draft.TestScript.Trim().Length > 0 ? tab.Draft.TestScript.TrimEnd() + "\r\n\r\n" + code : code;
-        LoadEditor(tab.Draft);
-        Touched();
-        _requestTabs.SelectedIndex = 5;
-        Ui.SetStatus(_status, "测试已加到「测试」页，再发送一次就会运行");
     }
 }

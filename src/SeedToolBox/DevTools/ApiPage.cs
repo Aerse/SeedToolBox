@@ -28,7 +28,6 @@ sealed partial class ApiPage : DockPanel
         public bool Dirty => Draft.Signature() != (Saved?.Signature() ?? Blank);
     }
 
-    readonly Func<string, Task<string>>? _ai;
     readonly ApiData _data;
     readonly List<Tab> _tabs = new();
     Tab? _current;
@@ -41,9 +40,8 @@ sealed partial class ApiPage : DockPanel
 
     Window? Owner => Window.GetWindow(this);
 
-    public ApiPage(Func<string, Task<string>>? ai)
+    public ApiPage()
     {
-        _ai = ai;
         _data = ApiStore.Load();
         if (_data.Collections.Count == 0 && _data.Environments.Count == 0) AddSamples();
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
@@ -262,7 +260,7 @@ sealed partial class ApiPage : DockPanel
         }
         else
         {
-            var name = Ai.AiService.AskText(Owner, "保存请求", "请求名称", tab.Draft.Name.Length > 0 && tab.Draft.Name != "新请求" ? tab.Draft.Name : GuessName(tab.Draft));
+            var name = Views.DialogWindow.AskText(Owner, "保存请求", "请求名称", tab.Draft.Name.Length > 0 && tab.Draft.Name != "新请求" ? tab.Draft.Name : GuessName(tab.Draft));
             if (string.IsNullOrWhiteSpace(name)) return false;
             var folder = ChooseFolder("保存到哪个集合或文件夹？");
             if (folder == null) return false;
