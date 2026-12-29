@@ -933,18 +933,7 @@ impl Overlay {
                 cx.defer(move |cx| crate::qrview::recognize(image, true, cx));
             }
             Finish::Copy => {
-                let put = crate::clipwin::Put {
-                    image: Some(png.clone()),
-                    ..Default::default()
-                };
-                let copied = crate::win::handle(window)
-                    .is_some_and(|owner| crate::clipwin::write(owner, put));
-                let message = if copied {
-                    "截图已复制"
-                } else {
-                    "复制失败：剪贴板被占用"
-                };
-                crate::toast::show(message, cx);
+                copy(png.clone(), window, cx);
             }
             Finish::Save => save(png.clone(), cx),
             Finish::Pin => crate::pin::open(image, (!editing).then_some(region), cx),
@@ -957,20 +946,61 @@ impl Overlay {
         {
             return;
         }
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(e) = screen::keep(&png) {
-                    eprintln!("保存截图记录失败: {e}");
-                }
-            })
-            .detach();
+        keep(png, cx);
     }
+}
+
+/// Puts a screenshot on the clipboard and says whether that worked.
+fn copy(png: Vec<u8>, window: &Window, cx: &mut App) {
+    let put = crate::clipwin::Put {
+        image: Some(png),
+        ..Default::default()
+    };
+    let copied = crate::win::handle(window).is_some_and(|owner| crate::clipwin::write(owner, put));
+    let message = if copied {
+        "截图已复制"
+    } else {
+        "复制失败：剪贴板被占用"
+    };
+    crate::toast::show(message, cx);
+}
+
+/// Adds a screenshot to the history.
+fn keep(png: Vec<u8>, cx: &App) {
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(e) = screen::keep(&png) {
+                eprintln!("保存截图记录失败: {e}");
+            }
+        })
+        .detach();
+}
+
+/// A finished long screenshot: copied and recorded like any other, then opened for annotating.
+pub fn copy_and_edit(image: image::RgbaImage, window: &Window, cx: &mut App) {
+    let png = screen::png(&image);
+    let recorded = png.is_some();
+    if let Some(png) = png {
+        copy(png.clone(), window, cx);
+        keep(png, cx);
+    }
+    cx.defer(move |cx| open_editor(image, None, recorded, cx).detach());
 }
 
 /// Opens `image` for annotating; with `done` the result is handed back instead of saved or copied.
 pub fn edit(
     image: image::RgbaImage,
     done: Option<Done>,
+    cx: &mut App,
+) -> Task<Option<AnyWindowHandle>> {
+    open_editor(image, done, false, cx)
+}
+
+/// `kept` says the image is already in the history.
+fn open_editor(
+    image: image::RgbaImage,
+    done: Option<Done>,
+    kept: bool,
     cx: &mut App,
 ) -> Task<Option<AnyWindowHandle>> {
     let (w, h) = (image.width() as i32, image.height() as i32);
@@ -1008,6 +1038,7 @@ pub fn edit(
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         let view = cx.new(|cx| {
             let mut editor = Overlay::new(Mode::Edit, shot, windows, Some(area), window, cx);
+            editor.kept = kept;
             editor.done = done;
             editor
         });

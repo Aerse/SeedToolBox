@@ -234,6 +234,11 @@ impl Overlay {
                     cx.listener(|this, _, window, cx| this.finish(Finish::Save, window, cx)),
                 ),
             )
+            .when(editing, |tools| {
+                tools.child(button("copy", "复制", "复制 (Ctrl+C)", true).on_click(
+                    cx.listener(|this, _, window, cx| this.finish(Finish::Copy, window, cx)),
+                ))
+            })
             .when(!editing, |tools| {
                 tools
                     .child(

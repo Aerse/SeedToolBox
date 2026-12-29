@@ -157,10 +157,10 @@ impl Bar {
         if let Some(edge) = cx.default_global::<Session>().edge.take() {
             let _ = edge.update(cx, |_, window, _| window.remove_window());
         }
-        window.remove_window();
         if let Some(image) = image.and_then(Stitcher::finish) {
-            cx.defer(move |cx| crate::capture::edit(image, None, cx).detach());
+            crate::capture::copy_and_edit(image, window, cx);
         }
+        window.remove_window();
     }
 }
 
