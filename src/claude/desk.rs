@@ -206,7 +206,10 @@ impl Workbench {
         let running = pane
             .tabs
             .iter()
-            .filter(|t| !t.shell && !t.view.read(cx).exited)
+            .filter(|t| {
+                let view = t.view.read(cx);
+                !t.shell && !view.exited && !view.pending
+            })
             .count();
         if running == 0 {
             return self.close_pane(folder, window, cx);
@@ -241,7 +244,10 @@ impl Workbench {
             .panes
             .iter()
             .flat_map(|p| &p.tabs)
-            .filter(|t| !t.view.read(cx).exited)
+            .filter(|t| {
+                let view = t.view.read(cx);
+                !view.exited && !view.pending
+            })
             .count();
         if running == 0 {
             return true;

@@ -52,6 +52,8 @@ pub struct Workbench {
     panes: Vec<Pane>,
     /// Folder ids, the topmost last.
     z: Vec<String>,
+    /// Ids of restored tabs waiting their turn to start.
+    queue: Vec<String>,
     drag: Option<Drag>,
     area: Bounds<Pixels>,
     /// What was last written, to save only changes.
@@ -134,6 +136,7 @@ pub fn open(cx: &mut App) {
             WindowBounds::Windowed(bounds)
         }),
         window_min_size: Some(size(px(720.), px(420.))),
+        display_id: crate::win::display_of(bounds, cx),
         ..Default::default()
     };
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {

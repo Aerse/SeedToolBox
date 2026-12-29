@@ -535,6 +535,18 @@ impl Workbench {
     }
 
     fn desk(&mut self, cx: &mut Context<Self>) -> Div {
+        // A tab brought to the front starts, unless it is still waiting its turn.
+        let waiting: Vec<String> = self
+            .panes
+            .iter()
+            .filter(|p| !p.minimized)
+            .filter_map(|p| p.tabs.get(p.active))
+            .filter(|t| t.view.read(cx).pending && !self.queue.contains(&t.id))
+            .map(|t| t.id.clone())
+            .collect();
+        for id in waiting {
+            self.start(&id, cx);
+        }
         // What is on screen counts as read.
         for pane in self.panes.iter_mut().filter(|p| !p.minimized) {
             if let Some(tab) = pane.tabs.get_mut(pane.active) {

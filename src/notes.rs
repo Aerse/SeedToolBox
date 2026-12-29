@@ -315,6 +315,7 @@ impl Notes {
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id: crate::win::display_of(bounds, cx),
             window_min_size: Some(gpui_kit::size(px(180.), px(120.))),
             focus: activate,
             is_minimizable: false,

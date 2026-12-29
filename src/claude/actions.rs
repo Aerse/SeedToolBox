@@ -24,8 +24,9 @@ impl Workbench {
         if let Some(pane) = self.pane_mut(folder)
             && let Some(tab) = pane.tabs.get(pane.active)
         {
-            let handle = tab.view.read(cx).focus_handle.clone();
+            let (id, handle) = (tab.id.clone(), tab.view.read(cx).focus_handle.clone());
             handle.focus(window, cx);
+            self.start(&id, cx);
         }
         cx.notify();
     }

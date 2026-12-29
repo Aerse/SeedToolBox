@@ -23,6 +23,8 @@ pub struct Data {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<Value>,
     pub parked: Vec<Parked>,
+    /// The windows that were open, to bring back next time.
+    pub open: Vec<OpenPane>,
     pub window_bounds: Option<[f64; 4]>,
     pub window_maximized: bool,
     pub sidebar_width: f64,
@@ -40,6 +42,7 @@ impl Default for Data {
             folders: Vec::new(),
             layout: None,
             parked: Vec::new(),
+            open: Vec::new(),
             window_bounds: None,
             window_maximized: false,
             sidebar_width: 220.,
@@ -100,6 +103,19 @@ pub struct Parked {
     pub folder: String,
     pub session_id: Option<String>,
     pub shell: bool,
+}
+
+/// A folder window that was open; its tabs are among the parked ones.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct OpenPane {
+    pub folder: String,
+    /// Id of the tab that was showing.
+    pub active: String,
+    pub minimized: bool,
+    pub maximized: bool,
+    /// Height in the stack, the topmost largest.
+    pub z: usize,
 }
 
 /// A stored command in clear text; `fallback` if it was encrypted for someone else.

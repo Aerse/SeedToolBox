@@ -390,6 +390,19 @@ fn show_handle(window: HWND) {
     }
 }
 
+/// The display to open a window with these bounds on. Without it the platform
+/// checks them against the primary one and moves the window there.
+pub fn display_of(
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    cx: &gpui_kit::App,
+) -> Option<gpui_kit::DisplayId> {
+    let center = bounds.center();
+    cx.displays()
+        .iter()
+        .find(|d| d.bounds().contains(&center))
+        .map(|d| d.id())
+}
+
 pub fn show(window: &Window) {
     if let Some(h) = handle(window) {
         show_handle(h);

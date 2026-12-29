@@ -185,6 +185,7 @@ fn open_bar(monitor: Entity<Monitor>, cx: &mut App) {
     let options = WindowOptions {
         titlebar: None,
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
+        display_id: crate::win::display_of(Bounds::new(origin, size), cx),
         window_background: WindowBackgroundAppearance::Transparent,
         kind: WindowKind::PopUp,
         focus: false,

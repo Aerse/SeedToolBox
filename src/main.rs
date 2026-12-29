@@ -227,6 +227,7 @@ fn main() {
             }),
             app_owns_titlebar_drag: true,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id: win::display_of(bounds, cx),
             window_min_size: Some(gpui_kit::size(px(360.), px(360.))),
             show: !background,
             focus: !background,

@@ -193,6 +193,8 @@ pub struct TerminalView {
     pub pid: std::cell::Cell<Option<u32>>,
     /// The local process has ended.
     pub exited: bool,
+    /// Created but its program not started yet.
+    pub pending: bool,
     /// Counts batches of output, for owners that mark new output.
     pub output: u64,
     pub focus_handle: FocusHandle,
@@ -277,6 +279,7 @@ impl TerminalView {
             custom: None,
             pid: Default::default(),
             exited: false,
+            pending: false,
             output: 0,
             proxy,
             parser: Processor::new(),
@@ -750,6 +753,23 @@ impl TerminalView {
         view
     }
 
+    /// A terminal that runs `launch` once `start` is called.
+    pub fn deferred(options: TermSettings, launch: Launch, cx: &mut Context<Self>) -> Self {
+        let (mut view, rx) = Self::empty(options, cx);
+        view.custom = Some(launch);
+        view.pending = true;
+        Self::listen(rx, cx);
+        view
+    }
+
+    /// Starts a deferred terminal; does nothing to one already started.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        if self.pending {
+            self.start_local();
+            cx.notify();
+        }
+    }
+
     /// Ends what is running and starts `launch` on a cleared screen.
     pub fn relaunch(&mut self, launch: Launch, cx: &mut Context<Self>) {
         self.shutdown();
@@ -769,6 +789,7 @@ impl TerminalView {
     }
 
     fn start_local(&mut self) {
+        self.pending = false;
         self.status = None;
         self.exited = false;
         if let Some(launch) = &self.custom

@@ -9,10 +9,13 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 
-use super::data::{self, Parked};
+use super::data::{self, OpenPane, Parked};
 use super::{Pane, Tab, Workbench};
 use crate::term_settings::TermSettings;
 use crate::terminal::{Launch, PaneAction, TerminalView};
+
+/// Pause between starting restored terminals, so they do not all load at once.
+const STAGGER: Duration = Duration::from_millis(1200);
 
 /// Process id → parent id of every process.
 fn parents() -> HashMap<u32, u32> {
@@ -76,14 +79,94 @@ impl Workbench {
         .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        Workbench {
+        let mut this = Workbench {
             data,
             panes: Vec::new(),
             z: Vec::new(),
+            queue: Vec::new(),
             drag: None,
             area: Bounds::default(),
             saved: String::new(),
             focus,
+        };
+        this.restore(window, cx);
+        this
+    }
+
+    /// Brings back the windows that were open, starting what is on screen one at a time.
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut stack = Vec::new();
+        for open in std::mem::take(&mut self.data.open) {
+            if self.folder(&open.folder).is_none() || self.pane_mut(&open.folder).is_some() {
+                continue;
+            }
+            let (mine, others) = std::mem::take(&mut self.data.parked)
+                .into_iter()
+                .partition::<Vec<_>, _>(|p| p.folder == open.folder);
+            self.data.parked = others;
+            if mine.is_empty() {
+                continue;
+            }
+            let tabs: Vec<Tab> = mine
+                .into_iter()
+                .map(|p| self.tab(&open.folder, Some(p), false, true, cx))
+                .collect();
+            let active = tabs.iter().position(|t| t.id == open.active).unwrap_or(0);
+            if !open.minimized {
+                stack.push((open.z, open.folder.clone(), tabs[active].id.clone()));
+            }
+            self.panes.push(Pane {
+                folder: open.folder,
+                tabs,
+                active,
+                minimized: open.minimized,
+                maximized: open.maximized,
+            });
+        }
+        if stack.is_empty() {
+            return;
+        }
+        stack.sort_by_key(|(z, ..)| *z);
+        self.z = stack.iter().map(|(_, f, _)| f.clone()).collect();
+        // Topmost first.
+        self.queue = stack.into_iter().rev().map(|(.., id)| id).collect();
+        if let Some(tab) = self
+            .z
+            .last()
+            .and_then(|f| self.panes.iter().find(|p| &p.folder == f))
+            .and_then(|p| p.tabs.get(p.active))
+        {
+            let handle = tab.view.read(cx).focus_handle.clone();
+            handle.focus(window, cx);
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                let more = this.update(cx, |this, cx| {
+                    if !this.queue.is_empty() {
+                        let id = this.queue.remove(0);
+                        this.start(&id, cx);
+                    }
+                    !this.queue.is_empty()
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+                cx.background_executor().timer(STAGGER).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Starts a tab's program if it has not been, jumping the queue.
+    pub(super) fn start(&mut self, tab: &str, cx: &mut Context<Self>) {
+        self.queue.retain(|id| id != tab);
+        if let Some(t) = self
+            .panes
+            .iter()
+            .flat_map(|p| &p.tabs)
+            .find(|t| t.id == tab)
+        {
+            t.view.update(cx, |view, cx| view.start(cx));
         }
     }
 
@@ -122,6 +205,22 @@ impl Workbench {
                     shell: false,
                 }));
         }
+        data.open = self
+            .panes
+            .iter()
+            .filter(|p| p.tabs.iter().any(|t| !t.shell))
+            .map(|p| OpenPane {
+                folder: p.folder.clone(),
+                active: p
+                    .tabs
+                    .get(p.active)
+                    .map(|t| t.id.clone())
+                    .unwrap_or_default(),
+                minimized: p.minimized,
+                maximized: p.maximized,
+                z: self.z.iter().position(|f| *f == p.folder).unwrap_or(0),
+            })
+            .collect();
         let Ok(plain) = serde_json::to_string(&data) else {
             return;
         };
@@ -163,30 +262,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (id, mut session_id) = match parked {
-            Some(p) => (p.id, p.session_id),
-            None => (data::new_guid().replace('-', ""), None),
-        };
-        let launch = self.launch(folder, &mut session_id, shell);
-        let options = TermSettings::load(&crate::hosts::Book::load());
-        let view = cx.new(|cx| TerminalView::command(options, launch, cx));
-        let tab_id = id.clone();
-        let subs = [
-            cx.observe(&view, |_, _, cx| cx.notify()),
-            cx.subscribe(&view, move |this, _, action, cx| {
-                if matches!(action, PaneAction::Relaunch) {
-                    this.restart(&tab_id, cx);
-                }
-            }),
-        ];
-        let tab = Tab {
-            id,
-            session_id,
-            shell,
-            view,
-            seen: 0,
-            _subs: subs,
-        };
+        let tab = self.tab(folder, parked, shell, false, cx);
         match self.panes.iter_mut().find(|p| p.folder == folder) {
             Some(pane) => {
                 pane.tabs.push(tab);
@@ -206,6 +282,47 @@ impl Workbench {
             }
         }
         self.activate(folder, window, cx);
+    }
+
+    /// A new tab; a `deferred` one does not run until started.
+    fn tab(
+        &self,
+        folder: &str,
+        parked: Option<Parked>,
+        shell: bool,
+        deferred: bool,
+        cx: &mut Context<Self>,
+    ) -> Tab {
+        let (id, mut session_id) = match parked {
+            Some(p) => (p.id, p.session_id),
+            None => (data::new_guid().replace('-', ""), None),
+        };
+        let launch = self.launch(folder, &mut session_id, shell);
+        let options = TermSettings::load(&crate::hosts::Book::load());
+        let view = cx.new(|cx| {
+            if deferred {
+                TerminalView::deferred(options, launch, cx)
+            } else {
+                TerminalView::command(options, launch, cx)
+            }
+        });
+        let tab_id = id.clone();
+        let subs = [
+            cx.observe(&view, |_, _, cx| cx.notify()),
+            cx.subscribe(&view, move |this, _, action, cx| {
+                if matches!(action, PaneAction::Relaunch) {
+                    this.restart(&tab_id, cx);
+                }
+            }),
+        ];
+        Tab {
+            id,
+            session_id,
+            shell,
+            view,
+            seen: 0,
+            _subs: subs,
+        }
     }
 
     pub(super) fn restart(&mut self, tab: &str, cx: &mut Context<Self>) {
