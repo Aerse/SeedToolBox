@@ -190,8 +190,7 @@ pub fn system_path() -> PathBuf {
     if let Some(path) = std::env::var_os("SEEDTOOLBOX_HOSTS") {
         return path.into();
     }
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    Path::new(&root).join("System32\\drivers\\etc\\hosts")
+    crate::elevate::system32("drivers\\etc\\hosts").into()
 }
 
 /// Backups, newest first.
@@ -243,7 +242,7 @@ pub fn profiles(dir: &Path) -> Vec<String> {
 /// Writes the file, asking for administrator rights when needed. Blocks; keep off the UI thread.
 pub fn write(target: &Path, bytes: &[u8]) -> Result<(), String> {
     if fs::write(target, bytes).is_ok() {
-        let _ = std::process::Command::new("ipconfig")
+        let _ = std::process::Command::new(crate::elevate::system32("ipconfig.exe"))
             .arg("/flushdns")
             .creation_flags(CREATE_NO_WINDOW)
             .status();
@@ -265,7 +264,7 @@ fn script(staged: &Path, target: &Path, bytes: &[u8]) -> String {
          $h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)).Replace('-','');\
          if($h -ne '{hash}'){{exit 3}};\
          try{{[IO.File]::WriteAllBytes('{}',$b)}}catch{{exit 1}};\
-         ipconfig /flushdns | Out-Null;exit 0",
+         & (Join-Path ([Environment]::SystemDirectory) 'ipconfig.exe') /flushdns | Out-Null;exit 0",
         quote(staged),
         quote(target)
     )
@@ -305,9 +304,8 @@ fn run_elevated(script: &str) -> Result<bool, String> {
         "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
         base64::engine::general_purpose::STANDARD.encode(utf16)
     ));
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    let program = HSTRING::from(format!(
-        "{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    let program = HSTRING::from(crate::elevate::system32(
+        "WindowsPowerShell\\v1.0\\powershell.exe",
     ));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,

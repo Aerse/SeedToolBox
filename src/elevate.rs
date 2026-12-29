@@ -5,6 +5,7 @@ use std::os::windows::fs::OpenOptionsExt;
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
     IsUserAnAdmin, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
@@ -20,8 +21,15 @@ pub fn is_admin() -> bool {
 
 /// A program of System32, by full path so the search order cannot pick another.
 pub fn system32(name: &str) -> String {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    format!("{root}\\System32\\{name}")
+    // Asked of Windows, not read from %SystemRoot%, which any program of this user can change.
+    let mut buffer = [0u16; 260];
+    // SAFETY: the buffer is passed with its length.
+    let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+    let folder = match buffer.get(..length) {
+        Some(found) if length > 0 => String::from_utf16_lossy(found),
+        _ => "C:\\Windows\\System32".into(),
+    };
+    format!("{folder}\\{name}")
 }
 
 /// Runs `file` elevated and waits for it. Blocks, so call it off the UI thread.
