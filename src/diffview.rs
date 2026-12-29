@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -15,6 +16,14 @@ use crate::diff::{Diff, Kind, Options, Row};
 const CHAR_WIDTH: f32 = 7.2;
 const ROW: f32 = 18.;
 const FILE_LIMIT: u64 = 50 * 1024 * 1024;
+/// Laying out more than this in a text box freezes the window.
+const BOX_LIMIT: usize = 256 * 1024;
+
+/// A file too large for its box; compared from here.
+struct Large {
+    summary: String,
+    text: Arc<str>,
+}
 
 #[derive(Clone, Copy)]
 enum Flag {
@@ -27,6 +36,8 @@ enum Flag {
 pub struct DiffView {
     left: Entity<TextareaState>,
     right: Entity<TextareaState>,
+    /// Left and right.
+    large: [Option<Large>; 2],
     /// Trim, ignore case, only changes, side by side.
     flags: [bool; 4],
     diff: Option<Diff>,
@@ -59,6 +70,11 @@ fn read(path: &Path) -> Result<String, String> {
     Ok(crate::import::decode(&bytes))
 }
 
+fn summary(name: &str, text: &str) -> String {
+    let size = text.len() as f64 / 1048576.;
+    format!("{name} {} 行，{size:.1} MB", text.lines().count())
+}
+
 /// Opens a window comparing two loaded texts side by side.
 pub fn open_window(title: String, left: String, right: String, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
@@ -85,6 +101,7 @@ impl DiffView {
         Self {
             left: cx.new(|cx| TextareaState::new(window, cx)),
             right: cx.new(|cx| TextareaState::new(window, cx)),
+            large: [None, None],
             flags: [false; 4],
             diff: None,
             rows: Vec::new(),
@@ -97,10 +114,10 @@ impl DiffView {
     }
 
     fn load(&mut self, left: String, right: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.left
-            .update(cx, |input, cx| input.set_value(left, window, cx));
-        self.right
-            .update(cx, |input, cx| input.set_value(right, window, cx));
+        for (side, text) in [left, right].into_iter().enumerate() {
+            let summary = summary("", &text);
+            self.set_side(side == 1, summary, text, window, cx);
+        }
         self.flags[Flag::Side as usize] = true;
         self.compare(cx);
     }
@@ -109,9 +126,38 @@ impl DiffView {
         self.flags[flag as usize]
     }
 
+    /// Puts a text on one side: in its box, or held aside when large.
+    fn set_side(
+        &mut self,
+        right: bool,
+        summary: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let large = text.len() > BOX_LIMIT;
+        let boxed = if large { String::new() } else { text.clone() };
+        let input = if right { &self.right } else { &self.left };
+        input.update(cx, |input, cx| input.set_value(boxed, window, cx));
+        self.large[usize::from(right)] = large.then(|| Large {
+            summary,
+            text: text.into(),
+        });
+    }
+
+    fn source(&self, right: bool, cx: &App) -> Arc<str> {
+        match &self.large[usize::from(right)] {
+            Some(large) => large.text.clone(),
+            None => {
+                let input = if right { &self.right } else { &self.left };
+                input.read(cx).value().to_string().into()
+            }
+        }
+    }
+
     fn compare(&mut self, cx: &mut Context<Self>) {
-        let left = self.left.read(cx).value().to_string();
-        let right = self.right.read(cx).value().to_string();
+        let left = self.source(false, cx);
+        let right = self.source(true, cx);
         let options = Options {
             trim: self.flag(Flag::Trim),
             ignore_case: self.flag(Flag::Case),
@@ -128,22 +174,17 @@ impl DiffView {
         cx.notify();
     }
 
-    fn show(&mut self, result: Result<Diff, &'static str>, cx: &mut Context<Self>) {
-        match result {
-            Ok(diff) => {
-                self.diff = Some(diff);
-                self.layout();
-                let diff = self.diff.as_ref().expect("just set");
-                let (plus, minus) = (diff.count(Kind::Added), diff.count(Kind::Removed));
-                self.status = if plus + minus == 0 {
-                    "两段文本相同".into()
-                } else {
-                    let count = self.changes.len();
-                    format!("新增 {plus} 行，删除 {minus} 行，共 {count} 处改动")
-                };
-            }
-            Err(error) => self.status = error.into(),
-        }
+    fn show(&mut self, diff: Diff, cx: &mut Context<Self>) {
+        self.diff = Some(diff);
+        self.layout();
+        let diff = self.diff.as_ref().expect("just set");
+        let (plus, minus) = (diff.count(Kind::Added), diff.count(Kind::Removed));
+        self.status = if plus + minus == 0 {
+            "两段文本相同".into()
+        } else {
+            let count = self.changes.len();
+            format!("新增 {plus} 行，删除 {minus} 行，共 {count} 处改动")
+        };
         cx.notify();
     }
 
@@ -207,13 +248,26 @@ impl DiffView {
     }
 
     fn drop_file(&mut self, right: bool, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        match read(path) {
-            Ok(text) => {
-                let input = if right { &self.right } else { &self.left };
-                input.update(cx, |input, cx| input.set_value(text, window, cx));
-            }
-            Err(error) => self.status = error,
-        }
+        self.status = "读取中…".into();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let path = path.to_path_buf();
+        let work = cx.background_executor().spawn(async move {
+            read(&path).map(|text| (summary(name.as_deref().unwrap_or_default(), &text), text))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok((summary, text)) => {
+                        this.set_side(right, summary, text, window, cx);
+                        this.status = "文件已载入，点比较".into();
+                    }
+                    Err(error) => this.status = error,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -392,12 +446,35 @@ impl DiffView {
                 }
             }))
             .child(div().text_sm().child(title))
-            .child(
-                div()
+            .child(match &self.large[usize::from(right)] {
+                Some(large) => div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(crate::style::BORDER))
+                    .bg(rgb(crate::style::CARD))
+                    .text_sm()
+                    .child(large.summary.clone())
+                    .child("文件较大，不在框里显示")
+                    .child(
+                        Button::new(("remove", usize::from(right)))
+                            .label("移除")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.large[usize::from(right)] = None;
+                                cx.notify();
+                            })),
+                    ),
+                None => div()
                     .flex_1()
                     .min_h_0()
                     .child(Textarea::new(state).h_full()),
-            )
+            })
     }
 }
 
@@ -446,6 +523,7 @@ impl Render for DiffView {
             .child(
                 button("swap", "交换").on_click(cx.listener(|this, _, _, cx| {
                     std::mem::swap(&mut this.left, &mut this.right);
+                    this.large.swap(0, 1);
                     if this.diff.is_some() {
                         this.compare(cx);
                     }

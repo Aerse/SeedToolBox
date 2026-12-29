@@ -8794,6 +8794,7 @@ dependencies = [
  "sha1",
  "sha2",
  "sha3 0.11.0",
+ "similar",
  "suppaftp",
  "tiff",
  "tiny-skia",

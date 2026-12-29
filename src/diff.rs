@@ -1,9 +1,13 @@
 //! Line and word differences between two texts, and the unified patch.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
-const MAX_CELLS: u64 = 40_000_000;
-/// Above this many diff lines word highlights are skipped.
+use similar::{Algorithm, capture_diff_slices_deadline};
+
+/// Past this the rest of the difference is reported coarsely.
+const TIME_LIMIT: Duration = Duration::from_secs(5);
+/// Above this many changed lines word highlights are skipped.
 const LARGE: usize = 5000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -51,51 +55,26 @@ fn split(text: &str) -> Vec<String> {
     text.split('\n').map(String::from).collect()
 }
 
-/// Longest common subsequence after trimming the shared head and tail.
-/// `None` when the differing part is too large.
-fn script<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<Line>> {
+/// Myers difference, removed lines before added ones in each change.
+fn script<T: std::hash::Hash + Ord>(a: &[T], b: &[T]) -> Vec<Line> {
     let line = |kind, left, right| Line { kind, left, right };
-    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let tail = a[start..]
-        .iter()
-        .rev()
-        .zip(b[start..].iter().rev())
-        .take_while(|(x, y)| x == y)
-        .count();
-    let (ma, mb) = (&a[start..a.len() - tail], &b[start..b.len() - tail]);
-    let (n, m) = (ma.len(), mb.len());
-    if (n as u64 + 1) * (m as u64 + 1) > MAX_CELLS {
-        return None;
-    }
-    let width = m + 1;
-    let mut lcs = vec![0u32; (n + 1) * width];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            lcs[i * width + j] = if ma[i] == mb[j] {
-                lcs[(i + 1) * width + j + 1] + 1
-            } else {
-                lcs[(i + 1) * width + j].max(lcs[i * width + j + 1])
-            };
-        }
-    }
-    let mut out: Vec<Line> = (1..=start).map(|k| line(Kind::Same, k, k)).collect();
-    let (mut x, mut y) = (0, 0);
-    while x < n || y < m {
-        if x < n && y < m && ma[x] == mb[y] {
-            out.push(line(Kind::Same, start + x + 1, start + y + 1));
-            x += 1;
-            y += 1;
-        } else if x < n && (y == m || lcs[(x + 1) * width + y] >= lcs[x * width + y + 1]) {
-            out.push(line(Kind::Removed, start + x + 1, 0));
-            x += 1;
+    let deadline = Some(Instant::now() + TIME_LIMIT);
+    let mut out = Vec::new();
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    for op in capture_diff_slices_deadline(Algorithm::Myers, a, b, deadline) {
+        let (tag, old, new) = op.as_tag_tuple();
+        if tag == similar::DiffTag::Equal {
+            out.append(&mut removed);
+            out.append(&mut added);
+            out.extend(old.zip(new).map(|(x, y)| line(Kind::Same, x + 1, y + 1)));
         } else {
-            out.push(line(Kind::Added, 0, start + y + 1));
-            y += 1;
+            removed.extend(old.map(|x| line(Kind::Removed, x + 1, 0)));
+            added.extend(new.map(|y| line(Kind::Added, 0, y + 1)));
         }
     }
-    let (ea, eb) = (a.len() - tail, b.len() - tail);
-    out.extend((1..=tail).map(|k| line(Kind::Same, ea + k, eb + k)));
-    Some(out)
+    out.append(&mut removed);
+    out.append(&mut added);
+    out
 }
 
 /// Words, runs of spaces, and single other characters.
@@ -134,7 +113,7 @@ fn push(list: &mut Vec<(String, bool)>, text: &str, changed: bool) {
 }
 
 impl Diff {
-    pub fn new(left: &str, right: &str, options: Options) -> Result<Self, &'static str> {
+    pub fn new(left: &str, right: &str, options: Options) -> Self {
         let (a, b) = (split(left), split(right));
         let key = |s: &String| {
             let s = if options.trim { s.trim() } else { s };
@@ -146,17 +125,17 @@ impl Diff {
         };
         let ka: Vec<String> = a.iter().map(key).collect();
         let kb: Vec<String> = b.iter().map(key).collect();
-        let lines = script(&ka, &kb).ok_or("差异部分太大（超过约 6000×6000 行），无法比较")?;
+        let lines = script(&ka, &kb);
         let mut diff = Self {
             a,
             b,
             lines,
             segments: HashMap::new(),
         };
-        if diff.lines.len() <= LARGE {
+        if diff.lines.iter().filter(|l| l.kind != Kind::Same).count() <= LARGE {
             diff.pair_words();
         }
-        Ok(diff)
+        diff
     }
 
     pub fn text(&self, index: usize) -> &str {
@@ -192,9 +171,7 @@ impl Diff {
                 if ta.len() as u64 * tb.len() as u64 > 250_000 {
                     continue;
                 }
-                let Some(words) = script(&ta, &tb) else {
-                    continue;
-                };
+                let words = script(&ta, &tb);
                 // Lines with little in common read better as whole-line changes.
                 let same: usize = words
                     .iter()
@@ -302,8 +279,10 @@ impl Diff {
             let range = |number: fn(&Line) -> usize| {
                 let count = hunk.iter().filter(|l| number(l) > 0).count();
                 let first = hunk.iter().map(number).find(|&n| n > 0);
-                let first =
-                    first.unwrap_or_else(|| lines[..start].iter().map(number).max().unwrap_or(0));
+                let first = first.unwrap_or_else(|| {
+                    let mut before = lines[..start].iter().rev().map(number);
+                    before.find(|&n| n > 0).unwrap_or(0)
+                });
                 if count == 1 {
                     first.to_string()
                 } else {
@@ -337,7 +316,7 @@ mod tests {
     use super::*;
 
     fn diff(a: &str, b: &str) -> Diff {
-        Diff::new(a, b, Options::default()).unwrap()
+        Diff::new(a, b, Options::default())
     }
 
     #[test]
@@ -363,7 +342,7 @@ mod tests {
             trim: true,
             ignore_case: true,
         };
-        let d = Diff::new("  Abc\r\n", "abc\n", options).unwrap();
+        let d = Diff::new("  Abc\r\n", "abc\n", options);
         assert_eq!(d.patch(), "");
         let d = diff("1\n2\n3\n4\n5", "1\n2\n3\n4\nx\ny");
         let (rows, changes) = d.rows(true, true);
@@ -372,6 +351,18 @@ mod tests {
         assert_eq!(changes, [2]);
         assert_eq!(rows[3], Row::Side(None, Some(6)));
         assert_eq!(d.rows(false, false).0.len(), 7);
+    }
+
+    #[test]
+    fn large_files_with_far_apart_changes() {
+        let a: Vec<String> = (0..200_000).map(|i| format!("line {i}")).collect();
+        let mut b = a.clone();
+        b[100] = "changed here".into();
+        b[150_000] = "changed there".into();
+        let d = diff(&a.join("\n"), &b.join("\n"));
+        assert_eq!((d.count(Kind::Removed), d.count(Kind::Added)), (2, 2));
+        assert_eq!(d.rows(true, true).1.len(), 2);
+        assert_eq!(d.patch().matches("@@ -").count(), 2);
     }
 
     #[test]
