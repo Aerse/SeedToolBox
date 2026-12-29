@@ -7,7 +7,7 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{App, AppContext, Context, Entity, Window};
 
 /// Longer texts are not worth keeping.
-const MAX_TEXT: usize = 100_000;
+pub const MAX_TEXT: usize = 100_000;
 const FILE: &str = "pages";
 
 #[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

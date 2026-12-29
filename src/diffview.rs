@@ -1,7 +1,8 @@
 //! Two texts, their coloured difference unified or side by side, and the patch.
 
+use crate::pagestate::MAX_TEXT;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -38,6 +39,8 @@ pub struct DiffView {
     right: Entity<TextareaState>,
     /// Left and right.
     large: [Option<Large>; 2],
+    /// The file each side was read from, to read it again next time.
+    files: [Option<PathBuf>; 2],
     /// Trim, ignore case, only changes, side by side.
     flags: [bool; 4],
     diff: Option<Diff>,
@@ -102,6 +105,7 @@ impl DiffView {
             left: cx.new(|cx| TextareaState::new(window, cx)),
             right: cx.new(|cx| TextareaState::new(window, cx)),
             large: [None, None],
+            files: [None, None],
             flags: [false; 4],
             diff: None,
             rows: Vec::new(),
@@ -139,6 +143,7 @@ impl DiffView {
         let boxed = if large { String::new() } else { text.clone() };
         let input = if right { &self.right } else { &self.left };
         input.update(cx, |input, cx| input.set_value(boxed, window, cx));
+        self.files[usize::from(right)] = None;
         self.large[usize::from(right)] = large.then(|| Large {
             summary,
             text: text.into(),
@@ -251,6 +256,7 @@ impl DiffView {
         self.status = "读取中…".into();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         let path = path.to_path_buf();
+        let file = path.clone();
         let work = cx.background_executor().spawn(async move {
             read(&path).map(|text| (summary(name.as_deref().unwrap_or_default(), &text), text))
         });
@@ -260,6 +266,7 @@ impl DiffView {
                 match result {
                     Ok((summary, text)) => {
                         this.set_side(right, summary, text, window, cx);
+                        this.files[usize::from(right)] = Some(file);
                         this.status = "文件已载入，点比较".into();
                     }
                     Err(error) => this.status = error,
@@ -467,6 +474,7 @@ impl DiffView {
                             .label("移除")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.large[usize::from(right)] = None;
+                                this.files[usize::from(right)] = None;
                                 cx.notify();
                             })),
                     ),
@@ -482,6 +490,13 @@ impl crate::pagestate::Persist for DiffView {
     fn save(&self, page: &mut crate::pagestate::Page, cx: &App) {
         page.area("left", &self.left, cx);
         page.area("right", &self.right, cx);
+        // Texts too long to keep are read from their file again.
+        for (i, (file, input)) in self.files.iter().zip([&self.left, &self.right]).enumerate() {
+            let long = self.large[i].is_some() || input.read(cx).value().len() > MAX_TEXT;
+            if let Some(path) = file.as_ref().filter(|_| long).and_then(|p| p.to_str()) {
+                page.put(&format!("file{i}"), path);
+            }
+        }
         for (i, value) in self.flags.iter().enumerate() {
             page.put(&format!("flags{i}"), value);
         }
@@ -492,6 +507,13 @@ impl crate::pagestate::Persist for DiffView {
         page.set_area("right", &self.right, window, cx);
         for (i, value) in self.flags.iter_mut().enumerate() {
             page.get(&format!("flags{i}"), value);
+        }
+        for side in 0..2 {
+            let mut path = PathBuf::new();
+            page.get(&format!("file{side}"), &mut path);
+            if !path.as_os_str().is_empty() {
+                self.drop_file(side == 1, &path, window, cx);
+            }
         }
     }
 }
@@ -524,6 +546,7 @@ impl Render for DiffView {
                 button("swap", "交换").on_click(cx.listener(|this, _, _, cx| {
                     std::mem::swap(&mut this.left, &mut this.right);
                     this.large.swap(0, 1);
+                    this.files.swap(0, 1);
                     if this.diff.is_some() {
                         this.compare(cx);
                     }

@@ -110,6 +110,23 @@ impl Stitcher {
             .extend_from_slice(&frame[from * stride..end * stride]);
     }
 
+    /// Scrolled above where the image starts: the new rows go in under the fixed header,
+    /// and the image now starts at this frame.
+    fn prepend(&mut self, frame: &[u8], header: usize) -> Added {
+        let stride = self.width * 4;
+        let above = self.position.unsigned_abs();
+        let count = above.min(self.max_rows.saturating_sub(self.height()));
+        // When out of room, keep the rows next to what is already there.
+        let rows = frame[(header + above - count) * stride..(header + above) * stride].to_vec();
+        self.rows.splice(header * stride..header * stride, rows);
+        self.position = 0;
+        if self.height() >= self.max_rows {
+            Added::Full
+        } else {
+            Added::More
+        }
+    }
+
     pub fn add(&mut self, frame: &[u8]) -> Added {
         if self.height() >= self.max_rows {
             return Added::Full;
@@ -198,6 +215,9 @@ impl Stitcher {
             Some(moved) => self.position += moved,
         }
         self.previous = frame.to_vec();
+        if self.position < 0 {
+            return self.prepend(frame, top);
+        }
         // Only what reaches past the end of the image is new. The joined footer is
         // replaced by the new rows and this frame's footer.
         if self.position + h as isize <= self.height() as isize {
@@ -357,16 +377,44 @@ mod tests {
     }
 
     #[test]
-    fn scrolling_back_up_adds_nothing() {
+    fn scrolling_back_up_adds_only_what_is_above_the_start() {
         let mut s = Stitcher::new(320, 400, 1.0);
         s.add(&log(2000));
         assert_eq!(s.add(&log(2090)), Added::More);
-        for from in [2050, 2000, 1900, 1500, 2000, 2090] {
-            assert!(s.add(&log(from)) != Added::More, "at {from}");
+        for from in [2050, 2000] {
+            assert_eq!(s.add(&log(from)), Added::Same, "at {from}");
         }
-        assert_eq!(s.height(), 490);
+        assert_eq!(s.add(&log(1900)), Added::More);
+        assert_eq!(s.height(), 590);
+        // Too far to tell, then back over rows already there.
+        assert_eq!(s.add(&log(1500)), Added::NoMatch);
+        for from in [2000, 2090] {
+            assert_eq!(s.add(&log(from)), Added::Same, "at {from}");
+        }
         assert_eq!(s.add(&log(2150)), Added::More);
-        assert_eq!(s.height(), 550);
+        assert_eq!(s.height(), 650);
+        let mut page = Stitcher::new(320, 400, 1.0);
+        page.add(&log(1900));
+        for from in [2000, 2150] {
+            page.add(&log(from));
+        }
+        assert!(s.finish() == page.finish(), "joined in order");
+    }
+
+    #[test]
+    fn rows_above_the_start_go_under_the_fixed_header() {
+        let mut s = Stitcher::new(50, 60, 1.0);
+        s.add(&frame(30, 10));
+        assert_eq!(s.add(&frame(18, 10)), Added::More);
+        let image = s.finish().unwrap();
+        assert_eq!(image.height(), 72);
+        for (y, line) in [(0, 1000), (9, 1009), (10, 28), (22, 40), (71, 89)] {
+            assert_eq!(
+                image.get_pixel(3, y).0[1..3],
+                [(line / 251) as u8, (line % 251) as u8][..],
+                "row {y}"
+            );
+        }
     }
 
     #[test]

@@ -102,11 +102,15 @@ impl Overlay {
     fn magnifier(&mut self, window: &mut Window, width: f32, height: f32) -> Div {
         let (mx, my) = (self.mouse.0 as i32, self.mouse.1 as i32);
         let half = (CELLS / 2) as i32;
-        let side = CELLS * CELL;
+        // Sized for the monitor under the mouse, and built at that size to stay sharp.
+        let monitor = crate::screen::scale_at(mx + self.shot.area.x, my + self.shot.area.y);
+        let cell = (CELL as f32 * monitor).round().max(1.) as u32;
+        let side = CELLS * cell;
+        let zoom_by = monitor / self.scale;
         let zoomed = image::RgbaImage::from_fn(side, side, |x, y| {
-            let (cx, cy) = ((x / CELL) as i32 - half, (y / CELL) as i32 - half);
+            let (cx, cy) = ((x / cell) as i32 - half, (y / cell) as i32 - half);
             let [r, g, b] = self.shot.color(mx + cx, my + cy).unwrap_or([0; 3]);
-            let edge = |v: u32| v.is_multiple_of(CELL) || v % CELL == CELL - 1;
+            let edge = |v: u32| v.is_multiple_of(cell) || v % cell == cell - 1;
             if cx == 0 && cy == 0 && (edge(x) || edge(y)) {
                 image::Rgba([0, 0, 0, 255])
             } else if cx == 0 || cy == 0 {
@@ -124,15 +128,16 @@ impl Overlay {
         let color = self.shot.color(mx, my).unwrap_or([0; 3]);
         let size = side as f32 / self.scale;
         let (x, y) = (self.mouse.0 / self.scale, self.mouse.1 / self.scale);
-        let left = if x + 20. + size > width {
-            x - 20. - size
+        let (near, far) = (20. * zoom_by, 70. * zoom_by);
+        let left = if x + near + size > width {
+            x - near - size
         } else {
-            x + 20.
+            x + near
         };
-        let top = if y + 70. + size > height {
-            y - 70. - size
+        let top = if y + far + size > height {
+            y - far - size
         } else {
-            y + 20.
+            y + near
         };
         div()
             .absolute()
@@ -143,7 +148,8 @@ impl Overlay {
             .border_color(rgb(0xffffff))
             .bg(rgba(0x202020e6))
             .text_color(rgb(0xffffff))
-            .text_xs()
+            .text_size(px(12. * zoom_by))
+            .line_height(px(16. * zoom_by))
             .child(img(ImageSource::Render(next)).w(px(size)).h(px(size)))
             .child(div().px_1().child(format!("{mx}, {my}")))
             .child(div().px_1().child(colortools::format(color, self.format)))
