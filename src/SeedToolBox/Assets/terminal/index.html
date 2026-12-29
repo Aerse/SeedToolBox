@@ -184,6 +184,12 @@
     return true;
   });
 
+  // With mouse reporting on (Claude Code, vim), xterm.js also sends the right button to the program, and Claude Code
+  // pastes the clipboard on it itself: together with our own paste below the text arrived twice. Keep the button here.
+  for (const type of ['mousedown', 'mouseup'])
+    document.addEventListener(type, e => {
+      if (e.button === 2 && rightClickPaste && term.modes.mouseTrackingMode !== 'none') e.stopPropagation();
+    }, true);
   document.addEventListener('contextmenu', e => {
     e.preventDefault();
     if (rightClickPaste && !term.hasSelection()) post({ t: 'paste' });
