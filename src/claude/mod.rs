@@ -61,11 +61,6 @@ pub struct Workbench {
     focus: FocusHandle,
 }
 
-#[derive(Default)]
-struct Open(Option<AnyWindowHandle>);
-
-impl Global for Open {}
-
 /// The toolbox page.
 pub struct Page;
 
@@ -89,21 +84,50 @@ impl Render for Page {
     }
 }
 
+pub const TITLE: &str = "Claude 工作台";
+/// The argument that makes the exe run the workbench and nothing else.
+pub const ARGUMENT: &str = "--workbench";
+pub const MUTEX: &str = "SeedToolBoxRs.Workbench";
+
 pub fn restore_if_wanted(cx: &mut App) {
-    if data::load(&crate::store::data_dir()).restore_on_startup {
+    // A workbench that is already up stays where it is.
+    if data::load(&crate::store::data_dir()).restore_on_startup && !crate::win::has_window(TITLE) {
         open(cx);
     }
 }
 
-/// Opens the window, or brings the open one to the front.
+/// Brings the workbench to the front, starting its process if there is none.
 pub fn open(cx: &mut App) {
-    if let Some(window) = cx.default_global::<Open>().0
-        && window
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
+    if crate::win::show_titled(TITLE) {
         return;
     }
+    if let Err(error) = launch() {
+        crate::toast::show(format!("无法打开 Claude 工作台：{error}"), cx);
+    }
+}
+
+/// The workbench runs from a copy of the exe, so the toolbox can be closed,
+/// rebuilt or replaced while terminals keep running.
+fn launch() -> std::io::Result<()> {
+    let own = std::env::current_exe()?;
+    let copy = own.with_file_name("seedtoolbox-workbench.exe");
+    let stamp = |path: &std::path::Path| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.len(), meta.modified().ok()?))
+    };
+    // A copy that is running cannot be overwritten; it is then started as it is.
+    if stamp(&own) != stamp(&copy)
+        && let Err(error) = std::fs::copy(&own, &copy)
+        && !copy.exists()
+    {
+        return Err(error);
+    }
+    std::process::Command::new(copy).arg(ARGUMENT).spawn()?;
+    Ok(())
+}
+
+/// Opens the window in the workbench process.
+pub fn run(cx: &mut App) {
     let data = data::load(&crate::store::data_dir());
     let screen = cx
         .primary_display()
@@ -127,7 +151,7 @@ pub fn open(cx: &mut App) {
         .unwrap_or_else(|| Bounds::centered(None, fallback, cx));
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
-            title: Some("Claude 工作台".into()),
+            title: Some(TITLE.into()),
             ..Default::default()
         }),
         window_bounds: Some(if data.window_maximized {
@@ -139,13 +163,8 @@ pub fn open(cx: &mut App) {
         display_id: crate::win::display_of(bounds, cx),
         ..Default::default()
     };
-    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+    gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| Workbench::new(data, window, cx))
-    });
-    cx.spawn(async move |cx| {
-        if let Ok((window, _)) = opened.await {
-            cx.update(|cx| cx.default_global::<Open>().0 = Some(window));
-        }
     })
-    .detach();
+    .detach_and_log_err(cx);
 }

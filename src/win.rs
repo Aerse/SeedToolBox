@@ -253,19 +253,32 @@ pub fn now() -> String {
     )
 }
 
-/// False when another instance runs; that one is brought to the front.
-pub fn single_instance() -> bool {
+/// False when another process holds `mutex`; its window titled `title` is brought
+/// to the front.
+pub fn single_instance(mutex: &str, title: &str) -> bool {
     // SAFETY: the mutex handle is deliberately kept until the process exits.
     unsafe {
-        let mutex = CreateMutexW(None, false, w!("SeedToolBoxRs.Instance"));
+        let mutex = CreateMutexW(None, false, &HSTRING::from(mutex));
         if mutex.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(window) = FindWindowW(w!("Zed::Window"), &HSTRING::from(TITLE)) {
-                show_handle(window);
-            }
+            show_titled(title);
             return false;
         }
     }
     true
+}
+
+fn find_titled(title: &str) -> Option<HWND> {
+    // SAFETY: both strings outlive the call.
+    unsafe { FindWindowW(w!("Zed::Window"), &HSTRING::from(title)).ok() }
+}
+
+pub fn has_window(title: &str) -> bool {
+    find_titled(title).is_some()
+}
+
+/// Brings a window of this app, in any process, to the front.
+pub fn show_titled(title: &str) -> bool {
+    find_titled(title).map(show_handle).is_some()
 }
 
 pub fn handle(window: &Window) -> Option<HWND> {

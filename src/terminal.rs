@@ -14,7 +14,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode, cell::Flags, viewport_to_point};
 use alacritty_terminal::tty::{self, EventedReadWrite};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::*;
@@ -185,6 +185,8 @@ pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
     pub folder: std::path::PathBuf,
+    /// Shift+Enter breaks the line, as Claude Code reads Alt+Enter.
+    pub shift_enter_newline: bool,
 }
 
 pub struct TerminalView {
@@ -218,6 +220,11 @@ pub struct TerminalView {
     font: Option<SharedString>,
     /// False while a blinking cursor is in its dark half.
     blink_on: bool,
+    /// Whether the last paint had the keyboard; only then does the cursor blink.
+    focused: bool,
+    /// What the program was last told about the focus.
+    told_focus: bool,
+    focus_watch: Vec<Subscription>,
     retries: u32,
     connected: bool,
     just_connected: bool,
@@ -292,6 +299,9 @@ impl TerminalView {
             folder: None,
             font: None,
             blink_on: true,
+            focused: false,
+            told_focus: false,
+            focus_watch: Vec::new(),
             options,
             retries: 0,
             connected: false,
@@ -328,7 +338,7 @@ impl TerminalView {
                 let pause = std::time::Duration::from_millis(530);
                 cx.background_executor().timer(pause).await;
                 let alive = this.update(cx, |this, cx| {
-                    let on = !this.blink_on || !this.options.cursor_blink;
+                    let on = !this.blink_on || !this.options.cursor_blink || !this.focused;
                     if on != this.blink_on {
                         this.blink_on = on;
                         cx.notify();
@@ -476,6 +486,14 @@ impl TerminalView {
                             }
                             Event::Wakeup => this.output += 1,
                             Event::Bell if this.options.bell_sound => crate::win::beep(),
+                            // Copy only: the emulator refuses requests to read it.
+                            Event::ClipboardStore(_, text) => {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
+                            Event::ColorRequest(index, reply) => {
+                                let text = reply(this.queried_color(index));
+                                this.write(text.into_bytes());
+                            }
                             _ => {}
                         }
                     }
@@ -487,6 +505,38 @@ impl TerminalView {
             }
         })
         .detach();
+    }
+
+    /// What a program asking for a colour is told: 256 is the text, 257 the background.
+    fn queried_color(&self, index: usize) -> Rgb {
+        let value = match index {
+            0..=255 => {
+                let c = color(Color::Indexed(index as u8), self.theme.fg, self.theme);
+                let byte = |v: f32| (v * 255.).round() as u32;
+                byte(c.r) << 16 | byte(c.g) << 8 | byte(c.b)
+            }
+            257 => self.theme.bg,
+            258 => self.theme.cursor,
+            _ => self.theme.fg,
+        };
+        let [_, r, g, b] = value.to_be_bytes();
+        Rgb { r, g, b }
+    }
+
+    /// Tells a program that asked when the keyboard arrives or leaves.
+    fn report_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.is_window_active() && self.focus_handle.is_focused(window);
+        if focused != self.told_focus {
+            self.told_focus = focused;
+            if self.term.lock().mode().contains(TermMode::FOCUS_IN_OUT) {
+                self.write(if focused {
+                    &b"\x1b[I"[..]
+                } else {
+                    &b"\x1b[O"[..]
+                });
+            }
+            cx.notify();
+        }
     }
 
     pub fn local(options: TermSettings, cx: &mut Context<Self>) -> Self {
@@ -822,6 +872,9 @@ impl TerminalView {
         let options = tty::Options {
             shell: Some(tty::Shell::new(program, args)),
             working_directory: folder,
+            // We open OSC 8 links; without the hint programs print the address
+            // in full, and Claude Code's tables outgrow the window.
+            env: [("FORCE_HYPERLINK".to_string(), "1".to_string())].into(),
             ..Default::default()
         };
         let pty = tty::new(&options, window_size(self.size), 0)?;
@@ -1377,6 +1430,12 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
+        let newline = self.custom.as_ref().is_some_and(|c| c.shift_enter_newline);
+        if newline && key == "enter" && mods.shift && !mods.control && !mods.alt {
+            self.send_input(b"\x1b\r".to_vec(), cx);
+            cx.stop_propagation();
+            return;
+        }
         let mode = *self.term.lock().mode();
         let typed = event.keystroke.key_char.as_deref();
         let Some(bytes) = keys::key(key, typed, mods, mode) else {
@@ -1420,6 +1479,8 @@ struct Segment {
     text: String,
     fg: Rgba,
     bg: Option<Rgba>,
+    /// Bold, italic and line flags of its cells.
+    style: Flags,
 }
 
 impl TerminalView {
@@ -1444,6 +1505,16 @@ impl TerminalView {
             if cell.flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
             }
+            // Faint text, such as a suggestion not yet typed, sits halfway to its background.
+            if cell.flags.contains(Flags::DIM) {
+                let mix = |a: f32, b: f32| a * 0.55 + b * 0.45;
+                (fg.r, fg.g, fg.b) = (mix(fg.r, bg.r), mix(fg.g, bg.g), mix(fg.b, bg.b));
+            }
+            if cell.flags.contains(Flags::HIDDEN) {
+                fg = bg;
+            }
+            let style = cell.flags
+                & (Flags::BOLD | Flags::ITALIC | Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
             let mut bg = (bg != rgb(theme.bg)).then_some(bg);
             if selected {
                 bg = Some(rgb(theme.selection));
@@ -1460,7 +1531,7 @@ impl TerminalView {
                 && cell.c.is_ascii()
                 && last.text.is_ascii()
                 && (last.line, last.col + last.cells) == (line, col)
-                && (last.fg, last.bg) == (fg, bg)
+                && (last.fg, last.bg, last.style) == (fg, bg, style)
             {
                 last.text.push(cell.c);
                 last.cells += 1;
@@ -1473,6 +1544,7 @@ impl TerminalView {
                 text: cell.c.to_string(),
                 fg,
                 bg,
+                style,
             });
         }
         let cursor = content.cursor;
@@ -1514,19 +1586,27 @@ impl TerminalView {
         let at = |line: usize, col: usize| {
             bounds.origin + point(cell * col as f32, line_height * line as f32)
         };
-        let draw = |string: &str, fg: Rgba, origin, window: &mut Window, cx: &mut App| {
-            let run = TextRun {
-                len: string.len(),
-                font: font.clone(),
-                color: fg.into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
+        let draw =
+            |string: &str, fg: Rgba, style: Flags, origin, window: &mut Window, cx: &mut App| {
+                let mut font = font.clone();
+                if style.contains(Flags::BOLD) {
+                    font.weight = FontWeight::BOLD;
+                }
+                if style.contains(Flags::ITALIC) {
+                    font.style = FontStyle::Italic;
+                }
+                let run = TextRun {
+                    len: string.len(),
+                    font,
+                    color: fg.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = text.shape_line(string.to_string().into(), size, &[run], None);
+                // A glyph that cannot be drawn leaves its cell blank.
+                let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
             };
-            let shaped = text.shape_line(string.to_string().into(), size, &[run], None);
-            // A glyph that cannot be drawn leaves its cell blank.
-            let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
-        };
         let (segments, cursor) = self.segments();
         for s in &segments {
             if let Some(bg) = s.bg {
@@ -1534,7 +1614,16 @@ impl TerminalView {
                 window.paint_quad(fill(Bounds::new(at(s.line, s.col), area), bg));
             }
             if !s.text.trim().is_empty() {
-                draw(&s.text, s.fg, at(s.line, s.col), window, cx);
+                draw(&s.text, s.fg, s.style, at(s.line, s.col), window, cx);
+            }
+            let under = s.style.intersects(Flags::ALL_UNDERLINES);
+            let struck = s.style.contains(Flags::STRIKEOUT);
+            for (on, y) in [(under, line_height - px(2.)), (struck, line_height / 2.)] {
+                if on {
+                    let area = gpui_kit::size(cell * s.cells as f32, px(1.));
+                    let corner = at(s.line, s.col) + point(px(0.), y);
+                    window.paint_quad(fill(Bounds::new(corner, area), s.fg));
+                }
             }
         }
         if let Some((_, cells)) = &self.hover {
@@ -1551,6 +1640,12 @@ impl TerminalView {
         }
         if let Some((line, col, shape)) = cursor {
             self.cursor_bounds = Bounds::new(at(line, col), gpui_kit::size(cell, line_height));
+            let wide = segments
+                .iter()
+                .any(|s| (s.line, s.col, s.cells) == (line, col, 2) && !s.text.is_ascii());
+            if wide {
+                self.cursor_bounds.size.width = cell * 2.;
+            }
             let mut area = self.cursor_bounds;
             match shape {
                 CursorShape::Beam => area.size.width = px(2.),
@@ -1565,14 +1660,30 @@ impl TerminalView {
             if matches!(shape, CursorShape::Block | CursorShape::HollowBlock) {
                 tint.a = 0.5;
             }
-            if self.blink_on {
+            self.focused = window.is_window_active() && self.focus_handle.is_focused(window);
+            if !self.focused {
+                // A steady outline marks where typing would go.
+                window.paint_quad(outline(
+                    self.cursor_bounds,
+                    rgb(self.theme.cursor),
+                    BorderStyle::Solid,
+                ));
+            } else if self.blink_on {
                 window.paint_quad(fill(area, tint));
             }
             if !self.preedit.is_empty() {
                 let width = cell * self.preedit.chars().count() as f32 * 2.;
                 let area = gpui_kit::size(width, line_height);
                 window.paint_quad(fill(Bounds::new(at(line, col), area), rgb(0x3a3d41)));
-                draw(&self.preedit, rgb(self.theme.fg), at(line, col), window, cx);
+                let origin = at(line, col);
+                draw(
+                    &self.preedit,
+                    rgb(self.theme.fg),
+                    Flags::empty(),
+                    origin,
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -1663,7 +1774,15 @@ pub fn init(cx: &mut App) {
 }
 
 impl Render for TerminalView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_watch.is_empty() {
+            let handle = self.focus_handle.clone();
+            self.focus_watch = vec![
+                cx.on_focus(&handle, window, Self::report_focus),
+                cx.on_blur(&handle, window, Self::report_focus),
+                cx.observe_window_activation(window, Self::report_focus),
+            ];
+        }
         let view = cx.entity();
         let focus = self.focus_handle.clone();
         let grid = div()

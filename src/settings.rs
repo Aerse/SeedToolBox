@@ -435,11 +435,19 @@ impl Shell {
                 let text = "恢复后当前的启动项和设置会被备份中的内容替换，程序将自动重启。\
                             当前数据会先另存一份到 Data\\Backups。是否继续？";
                 dialogs::confirm(text.into(), window, cx, move |_, cx| {
-                    view.update(cx, |this, cx| match backup::stage_restore(&path) {
-                        Ok(()) => win::restart(cx),
-                        Err(error) => {
-                            this.status = format!("恢复失败：{error}");
+                    view.update(cx, |this, cx| {
+                        // The workbench would save its old data over the restored file.
+                        if win::has_window(crate::claude::TITLE) {
+                            this.status = "请先关闭 Claude 工作台，再恢复备份".into();
                             cx.notify();
+                            return;
+                        }
+                        match backup::stage_restore(&path) {
+                            Ok(()) => win::restart(cx),
+                            Err(error) => {
+                                this.status = format!("恢复失败：{error}");
+                                cx.notify();
+                            }
                         }
                     });
                 });

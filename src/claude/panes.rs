@@ -251,6 +251,7 @@ impl Workbench {
             program: program.program.clone(),
             args: data::shell_args(program.id, &command),
             folder: folder.path.into(),
+            shift_enter_newline: !shell,
         }
     }
 

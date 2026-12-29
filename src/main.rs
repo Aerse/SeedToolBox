@@ -157,37 +157,70 @@ mod zmodem;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
+/// Drops what a Claude session leaves behind when it was the one to start us:
+/// our terminals would pass it on, losing colours and using its account.
+fn forget_parent_session() {
+    if std::env::var_os("CLAUDECODE").is_none() {
+        return;
+    }
+    let inherited: Vec<_> = std::env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| {
+            let name = name.to_string_lossy().to_ascii_uppercase();
+            name == "NO_COLOR"
+                || name != "CLAUDE_CONFIG_DIR"
+                    && (name.starts_with("CLAUDE") || name.starts_with("ANTHROPIC_"))
+        })
+        .collect();
+    for name in inherited {
+        // SAFETY: called first thing in main, before any other thread exists.
+        unsafe { std::env::remove_var(name) };
+    }
+}
+
 fn main() {
+    forget_parent_session();
     // After a restore the old process is still on its way out.
     if std::env::args().any(|a| a == "--restarted") {
         std::thread::sleep(std::time::Duration::from_millis(1500));
     }
-    if !win::single_instance() {
+    let workbench = std::env::args().any(|a| a == claude::ARGUMENT);
+    let alone = if workbench {
+        win::single_instance(claude::MUTEX, claude::TITLE)
+    } else {
+        win::single_instance("SeedToolBoxRs.Instance", win::TITLE)
+    };
+    if !alone {
         return;
     }
-    backup::apply_pending();
-    // A debug build must not take over the entry of the installed exe.
-    if !cfg!(debug_assertions) {
-        win::refresh_autostart();
-    }
-    // Before anything reads the files sync downloaded new versions of.
-    let _ = sync::service::KEPT.set(sync::files::apply_pending(&store::data_dir()));
-    std::thread::spawn(|| {
-        if let Err(error) = backup::daily() {
-            eprintln!("自动备份失败：{error}");
+    // The workbench leaves the shared chores to the toolbox.
+    if !workbench {
+        backup::apply_pending();
+        // A debug build must not take over the entry of the installed exe.
+        if !cfg!(debug_assertions) {
+            win::refresh_autostart();
         }
-    });
+        // Before anything reads the files sync downloaded new versions of.
+        let _ = sync::service::KEPT.set(sync::files::apply_pending(&store::data_dir()));
+        std::thread::spawn(|| {
+            if let Err(error) = backup::daily() {
+                eprintln!("自动备份失败：{error}");
+            }
+        });
+    }
     let background = std::env::args().any(|a| a == "--background");
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     app.run(move |cx| {
         gpui_kit::init(cx);
         terminal::init(cx);
-        services::start_auto();
-        cx.on_app_quit(|_| {
-            services::stop_all();
-            async {}
-        })
-        .detach();
+        if !workbench {
+            services::start_auto();
+            cx.on_app_quit(|_| {
+                services::stop_all();
+                async {}
+            })
+            .detach();
+        }
         Theme::change(ThemeMode::Light, None, cx);
         // The old version's accent.
         Theme::update(cx, |theme| {
@@ -210,6 +243,11 @@ fn main() {
             }
         })
         .detach();
+        if workbench {
+            claude::run(cx);
+            cx.activate(true);
+            return;
+        }
         let (position, (width, height)) = store::load().unwrap_or_default().window_bounds();
         let size = size(px(width), px(height));
         // A saved position is used only if its title strip is still on a screen.
