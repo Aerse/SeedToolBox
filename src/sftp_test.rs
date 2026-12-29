@@ -59,7 +59,9 @@ fn files_go_up_and_down_and_are_removed() {
         files.rename("/tree/a.txt", "/tree/b.txt").await.unwrap();
         files.create_file("/tree/new").await.unwrap();
         assert!(files.create_file("/tree/new").await.is_err());
-        files.chmod("/tree/new", 0o600).await.unwrap();
+        files.chmod("/tree/new", 0o640).await.unwrap();
+        let sent = crate::ssh::tests::sftp_server::SET_MODES.lock().unwrap()["/tree/new"];
+        assert_eq!(sent & 0o7777, 0o640);
 
         let down = scratch("down");
         let progress = Progress::default();

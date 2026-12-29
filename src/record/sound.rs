@@ -317,3 +317,26 @@ mod tests {
         assert_eq!((chunk[4][0], chunk[5][0]), (0.5, 0.0));
     }
 }
+
+#[cfg(test)]
+mod device_tests {
+    /// Needs a real microphone. Only counts frames; the audio is dropped.
+    #[test]
+    #[ignore]
+    fn microphone_delivers_frames() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            );
+        }
+        let mut capture = super::Capture::open(true).expect("open microphone");
+        let mut frames = 0;
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            capture.read(|out, _| frames += out.len()).expect("read");
+        }
+        println!("frames in 1 s: {frames}");
+        assert!(frames > 24_000);
+    }
+}

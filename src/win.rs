@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-pub const TITLE: &str = "SeedToolBox RS";
+pub const TITLE: &str = "SeedToolBox";
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 /// Differs from the C# version's value so the two do not overwrite each other.
 const RUN_VALUE: PCWSTR = w!("SeedToolBoxRs");
@@ -259,7 +259,7 @@ pub fn single_instance() -> bool {
     unsafe {
         let mutex = CreateMutexW(None, false, w!("SeedToolBoxRs.Instance"));
         if mutex.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(window) = FindWindowW(None, &HSTRING::from(TITLE)) {
+            if let Ok(window) = FindWindowW(w!("Zed::Window"), &HSTRING::from(TITLE)) {
                 show_handle(window);
             }
             return false;

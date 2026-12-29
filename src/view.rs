@@ -1,5 +1,6 @@
 //! How the launcher looks: group tabs, tiles, result rows and their menus.
 
+use gpui_kit::component::Sizable;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -7,10 +8,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::launcher::{Entry, Launcher};
+use crate::style;
 
-const GRAY: u32 = 0x6a6a6a;
-const SELECTED: u32 = 0xe5f0fa;
-const ACCENT: u32 = 0x3b82f6;
+const GRAY: u32 = style::MUTED;
+const SELECTED: u32 = style::ACCENT_SOFT;
 
 #[derive(Clone)]
 struct DragItem(usize, usize, String);
@@ -109,15 +110,18 @@ impl Launcher {
                 div()
                     .id(("tab", g))
                     .flex_none()
-                    .px_2()
+                    .px_3()
                     .py_1()
+                    .text_sm()
+                    .rounded_full()
                     .cursor_pointer()
-                    .border_b_2()
-                    .border_color(rgba(if g == self.group {
-                        (ACCENT << 8) | 0xff
-                    } else {
-                        0
-                    }))
+                    .when(g == self.group, |d| {
+                        d.bg(rgb(style::ACCENT)).text_color(rgb(style::CARD))
+                    })
+                    .when(g != self.group, |d| {
+                        d.text_color(rgb(style::MUTED))
+                            .hover(|d| d.bg(rgb(style::HOVER)))
+                    })
                     .child(name.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.group = g;
@@ -158,11 +162,15 @@ impl Launcher {
         let modes = [("Large", "大"), ("Small", "小"), ("List", "列")].map(|(mode, label)| {
             div()
                 .id(mode)
-                .px_1()
+                .px_2()
+                .py_0p5()
                 .text_xs()
-                .rounded_sm()
+                .rounded_md()
                 .cursor_pointer()
-                .when(current == mode, |d| d.bg(rgb(SELECTED)))
+                .when(current == mode, |d| {
+                    d.bg(rgb(style::CARD)).text_color(rgb(style::ACCENT))
+                })
+                .when(current != mode, |d| d.text_color(rgb(style::MUTED)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.data.groups[this.group].set_view(mode);
@@ -179,6 +187,7 @@ impl Launcher {
                     .flex_1()
                     .min_w_0()
                     .flex()
+                    .gap_1()
                     .overflow_x_scroll()
                     .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
                         let delta = event.delta.pixel_delta(px(20.)).y;
@@ -195,14 +204,26 @@ impl Launcher {
                             .id("new-group")
                             .px_2()
                             .py_1()
+                            .text_sm()
+                            .rounded_full()
+                            .text_color(rgb(style::MUTED))
                             .cursor_pointer()
+                            .hover(|d| d.bg(rgb(style::HOVER)))
                             .child("+")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.new_group(window, cx)),
                             ),
                     ),
             )
-            .children(modes)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .p_0p5()
+                    .rounded_lg()
+                    .bg(rgb(style::BORDER))
+                    .children(modes),
+            )
     }
 
     fn tiles(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -223,9 +244,10 @@ impl Launcher {
                 .items_center()
                 .gap_1()
                 .p_1()
-                .rounded_md()
+                .min_w_0()
+                .rounded_lg()
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0xf0f0f0)))
+                .hover(|s| s.bg(rgb(style::HOVER)))
                 .on_drag(DragItem(g, i, name.clone()), |drag, _, _, cx| {
                     cx.new(|_| Ghost(drag.2.clone()))
                 })
@@ -234,7 +256,8 @@ impl Launcher {
                 }));
             let tile = match mode.as_str() {
                 "Small" => base
-                    .w(px(136.))
+                    .gap_2()
+                    .p_2()
                     .children(image(16.))
                     .child(div().flex_1().min_w_0().text_sm().truncate().child(name)),
                 "List" => base.w_full().gap_2().children(image(24.)).child(
@@ -245,10 +268,11 @@ impl Launcher {
                         .child(div().text_xs().text_color(rgb(GRAY)).truncate().child(path)),
                 ),
                 _ => base
-                    .w(px(84.))
-                    .h(px(84.))
+                    .h(px(94.))
                     .flex_col()
-                    .children(image(32.))
+                    .justify_start()
+                    .pt_2()
+                    .children(image(36.))
                     .child(
                         div()
                             .w_full()
@@ -371,11 +395,13 @@ impl Launcher {
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = self.searching(cx);
+        // The navigation rail, the margins and the card padding around the grid.
+        let room = f32::from(window.viewport_size().width) - 68. - 36. - 16.;
         let columns = match self.data.groups[self.group].view() {
             _ if searching => 1,
             "List" => 1,
-            "Small" => 3,
-            _ => 4,
+            "Small" => (room / 150.).max(2.) as usize,
+            _ => (room / 88.).max(3.) as usize,
         };
         let count = if searching {
             self.rows.len()
@@ -385,7 +411,11 @@ impl Render for Launcher {
         let body = if searching {
             div().children(self.results(cx))
         } else {
-            div().flex().flex_wrap().gap_1().children(self.tiles(cx))
+            div()
+                .grid()
+                .grid_cols(columns as u16)
+                .gap_1()
+                .children(self.tiles(cx))
         };
         let hint = (count == 0).then_some(if searching {
             "没有找到匹配的项目"
@@ -407,14 +437,15 @@ impl Render for Launcher {
                     this.add_url(window, cx)
                 })
             });
-        let _ = window;
         div()
             .id("launcher")
             .size_full()
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
+            .px_3()
+            .pt_1()
+            .pb_2()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_dropped(paths, cx)))
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let last = count.saturating_sub(1);
@@ -430,13 +461,40 @@ impl Render for Launcher {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(Input::new(&self.search))
-            .child(self.tabs(cx))
-            .children(
-                self.message
-                    .clone()
-                    .map(|m| div().text_sm().text_color(rgb(0xe5a550)).child(m)),
+            .child(
+                Input::new(&self.search).large().prefix(
+                    div()
+                        .font_family(style::ICON_FONT)
+                        .text_color(rgb(style::MUTED))
+                        .child("\u{E721}"),
+                ),
             )
+            .child(self.tabs(cx))
+            .children(self.message.clone().map(|m| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .text_xs()
+                    .bg(rgb(style::WARN_SOFT))
+                    .text_color(rgb(style::WARN))
+                    .child(div().flex_1().min_w_0().child(m))
+                    .child(
+                        div()
+                            .id("close-message")
+                            .flex_none()
+                            .cursor_pointer()
+                            .font_family(style::ICON_FONT)
+                            .child("\u{E711}")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.message = None;
+                                cx.notify();
+                            })),
+                    )
+            }))
             .child(
                 div()
                     .id("launcher-body")
@@ -444,6 +502,11 @@ impl Render for Launcher {
                     .min_h_0()
                     .flex()
                     .flex_col()
+                    .p_2()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(rgb(style::BORDER))
+                    .bg(rgb(style::CARD))
                     .overflow_y_scroll()
                     .child(body)
                     .child(filler),

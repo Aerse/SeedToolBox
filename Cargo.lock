@@ -8753,6 +8753,7 @@ dependencies = [
  "color_quant 2.0.0",
  "crc",
  "crc32fast",
+ "embed-resource",
  "encoding_rs",
  "fancy-regex",
  "futures",

@@ -126,6 +126,7 @@ mod startup;
 mod startupview;
 mod stitch;
 mod store;
+mod style;
 mod sync;
 mod sysmonitor;
 mod tabs;
@@ -199,6 +200,9 @@ fn main() {
             colors.button_primary_hover = colors.primary_hover;
             colors.button_primary_active = colors.primary_active;
             colors.button_primary_foreground = colors.primary_foreground;
+            colors.title_bar = rgb(style::CANVAS).into();
+            colors.title_bar_border = rgb(style::CANVAS).into();
+            theme.radius = px(8.);
         });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -216,10 +220,12 @@ fn main() {
         });
         let bounds = visible.unwrap_or_else(|| Bounds::centered(None, size, cx));
         let options = WindowOptions {
+            // The title stays set: the taskbar and a second instance look for it.
             titlebar: Some(TitlebarOptions {
                 title: Some(win::TITLE.into()),
-                ..Default::default()
+                ..gpui_kit::component::TitleBar::title_bar_options()
             }),
+            app_owns_titlebar_drag: true,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(gpui_kit::size(px(360.), px(360.))),
             show: !background,

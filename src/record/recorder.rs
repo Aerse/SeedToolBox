@@ -334,3 +334,87 @@ fn run(
         error,
     }
 }
+
+#[cfg(test)]
+mod device_tests {
+    use super::{Options, Recorder};
+    use crate::screen::Area;
+
+    /// Records the SeedToolBox window for 4 s with system sound while a Windows sound plays.
+    #[test]
+    #[ignore]
+    fn records_window_with_system_sound() {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let mut rect = RECT::default();
+        unsafe {
+            let window = FindWindowW(None, windows::core::w!("SeedToolBox")).expect("window");
+            let _ = SetWindowPos(
+                window,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            GetWindowRect(window, &mut rect).expect("rect");
+            let path = std::path::PathBuf::from(std::env::var("STB_REC").expect("STB_REC"));
+            let area = Area {
+                x: rect.left,
+                y: rect.top,
+                w: (rect.right - rect.left) & !1,
+                h: (rect.bottom - rect.top) & !1,
+            };
+            let options = Options {
+                fps: 30,
+                quality: 70,
+                system_audio: true,
+                microphone: false,
+                cursor: false,
+                clicks: false,
+                keys: false,
+                scale: 1.0,
+            };
+            let recorder = Recorder::prepare(path.clone(), area, options).expect("prepare");
+            assert!(
+                recorder.audio_errors.is_empty(),
+                "{:?}",
+                recorder.audio_errors
+            );
+            recorder.begin();
+            let mut player = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command"])
+                .arg("(New-Object Media.SoundPlayer 'C:\\Windows\\Media\\Alarm01.wav').PlaySync()")
+                .spawn()
+                .expect("play");
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let outcome = recorder.stop();
+            let _ = player.kill();
+            let _ = player.wait();
+            let _ = SetWindowPos(
+                window,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
+            assert!(outcome.error.is_none(), "{:?}", outcome.error);
+            let mut reader =
+                super::super::reader::Reader::open(&path, area.w as u32, area.h as u32, true)
+                    .expect("open");
+            let mut peak = 0u16;
+            while let Some((_, pcm)) = reader.audio().expect("audio") {
+                peak = pcm.iter().fold(peak, |m, v| m.max(v.unsigned_abs()));
+            }
+            println!(
+                "duration {} ms, audio peak {peak}/32767",
+                outcome.duration / 10_000
+            );
+            assert!(peak > 500);
+        }
+    }
+}

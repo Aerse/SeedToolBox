@@ -1,14 +1,16 @@
 //! Main window: navigation, settings, and reactions to the tray and hotkey.
 
 use futures::{StreamExt, channel::mpsc};
-use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Sizable, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::cliphistory::History;
 use crate::launcher::Launcher;
 use crate::notes::{Notes, NotesPage};
+use crate::style;
 use crate::tabs::Terminals;
 use crate::tray::{Command, Tray};
 use crate::win;
@@ -42,6 +44,8 @@ pub struct Shell {
     tools: Option<Entity<crate::toolbox::Toolbox>>,
     pub status: String,
     pub tray: Tray,
+    /// Shown in the title bar.
+    logo: std::sync::Arc<RenderImage>,
     pub capturing: Option<usize>,
     pub capture: FocusHandle,
     /// ((hotkey, path), registered id) for items that have one.
@@ -129,6 +133,7 @@ impl Shell {
             tools: None,
             status,
             tray,
+            logo: logo(),
             capturing: None,
             capture: cx.focus_handle(),
             item_hotkeys: Default::default(),
@@ -399,19 +404,43 @@ impl Shell {
     }
 }
 
+fn logo() -> std::sync::Arc<RenderImage> {
+    let mut image = image::load_from_memory(include_bytes!("../assets/app.ico"))
+        .map(|i| i.thumbnail(32, 32).into_rgba8())
+        .unwrap_or_else(|_| image::RgbaImage::new(1, 1));
+    // GPUI takes BGRA.
+    image.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    std::sync::Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
+}
+
 impl Shell {
-    fn nav(&self, label: &'static str, page: Page, cx: &mut Context<Self>) -> impl IntoElement {
+    fn nav(
+        &self,
+        glyph: &'static str,
+        label: &'static str,
+        page: Page,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.page == page;
         div()
             .id(label)
             .py_2()
-            .rounded_md()
+            .rounded_lg()
             .flex()
-            .justify_center()
-            .text_sm()
+            .flex_col()
+            .items_center()
+            .gap_1()
             .cursor_pointer()
-            .when(self.page == page, |d| d.bg(rgb(0xe5f0fa)))
-            .hover(|d| d.bg(rgb(0xf0f0f0)))
-            .child(label)
+            .text_color(rgb(if active { style::ACCENT } else { style::MUTED }))
+            .when(active, |d| d.bg(rgb(style::ACCENT_SOFT)))
+            .when(!active, |d| d.hover(|d| d.bg(rgb(style::HOVER))))
+            .child(
+                div()
+                    .font_family(style::ICON_FONT)
+                    .text_size(px(18.))
+                    .child(glyph),
+            )
+            .child(div().text_size(px(11.)).child(label))
             .on_click(cx.listener(move |this, _, window, cx| this.open(page, window, cx)))
     }
 
@@ -561,12 +590,16 @@ impl Shell {
         let [note, _] = self.notes.read(cx).hotkeys();
         div()
             .flex_none()
-            .flex()
-            .flex_wrap()
-            .m_2()
-            .p_1()
-            .rounded_lg()
-            .bg(rgb(0xffffff))
+            .grid()
+            .grid_cols(5)
+            .gap_1()
+            .mx_3()
+            .mb_3()
+            .p_2()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(style::BORDER))
+            .bg(rgb(style::CARD))
             .children(QUICK.iter().map(|&(glyph, color, label)| {
                 let hotkey = match label {
                     "截图" => screen.screenshot_hotkey.clone(),
@@ -579,35 +612,36 @@ impl Shell {
                 };
                 div()
                     .id(label)
-                    .flex_1()
-                    .min_w(px(80.))
+                    .min_w_0()
                     .py_1()
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap_1()
-                    .rounded_md()
+                    .rounded_lg()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(0xf0f0f0)))
+                    .hover(|d| d.bg(rgb(style::HOVER)))
+                    .when(!hotkey.is_empty(), |d| {
+                        d.tooltip(move |window, cx| Tooltip::new(hotkey.clone()).build(window, cx))
+                    })
                     .child(
                         div()
-                            .size_9()
+                            .size_8()
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded_lg()
-                            .bg(rgba((color << 8) | 0x1f))
-                            .font_family("Segoe Fluent Icons")
+                            .bg(rgba((color << 8) | 0x1a))
+                            .font_family(style::ICON_FONT)
                             .text_color(rgb(color))
                             .child(glyph),
                     )
-                    .child(div().text_xs().child(label))
                     .child(
                         div()
-                            .h_3()
-                            .text_xs()
-                            .text_color(rgb(0x808080))
-                            .child(hotkey),
+                            .max_w_full()
+                            .text_size(px(11.))
+                            .truncate()
+                            .child(label),
                     )
                     .on_click(
                         cx.listener(move |this, _, window, cx| {
@@ -670,27 +704,43 @@ impl Render for Shell {
             },
             Page::Settings => self.settings(cx),
         };
+        let title = TitleBar::new().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(img(ImageSource::Render(self.logo.clone())).size(px(18.)))
+                .child(div().text_sm().child(win::TITLE)),
+        );
+        let nav = div()
+            .w(px(68.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_2()
+            .pb_3()
+            .child(self.nav("\u{E71D}", "启动器", Page::Launcher, cx))
+            .child(self.nav("\u{E756}", "终端", Page::Terminal, cx))
+            .child(self.nav("\u{E70B}", "笔记", Page::Notes, cx))
+            .child(self.nav("\u{E77F}", "剪贴板", Page::Clipboard, cx))
+            .child(self.nav("\u{E90F}", "工具", Page::Tools, cx))
+            .child(div().flex_1())
+            .child(self.nav("\u{E713}", "设置", Page::Settings, cx));
         div()
             .size_full()
             .flex()
-            .bg(rgb(0xf3f3f3))
-            .text_color(rgb(0x1a1a1a))
+            .flex_col()
+            .bg(rgb(style::CANVAS))
+            .text_color(rgb(style::TEXT))
+            .child(title)
             .child(
                 div()
-                    .w(px(64.))
-                    .flex_none()
+                    .flex_1()
+                    .min_h_0()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_1()
-                    .bg(rgb(0xffffff))
-                    .child(self.nav("启动器", Page::Launcher, cx))
-                    .child(self.nav("终端", Page::Terminal, cx))
-                    .child(self.nav("笔记", Page::Notes, cx))
-                    .child(self.nav("剪贴板", Page::Clipboard, cx))
-                    .child(self.nav("工具", Page::Tools, cx))
-                    .child(self.nav("设置", Page::Settings, cx)),
+                    .child(nav)
+                    .child(div().flex_1().min_w_0().h_full().child(content)),
             )
-            .child(div().flex_1().min_w_0().h_full().child(content))
     }
 }

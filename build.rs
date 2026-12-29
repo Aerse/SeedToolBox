@@ -4,6 +4,12 @@
 use std::path::PathBuf;
 
 fn main() {
+    // Icon resource 1 is what the window title bar, the taskbar and Explorer show.
+    println!("cargo:rerun-if-changed=assets/app.rc");
+    println!("cargo:rerun-if-changed=assets/app.ico");
+    embed_resource::compile("assets/app.rc", embed_resource::NONE)
+        .manifest_optional()
+        .expect("embed icon");
     println!("cargo:rerun-if-changed=assets/ocr");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     // The executable lands in the folder that holds `build`.

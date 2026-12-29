@@ -18,7 +18,7 @@ struct Server {
 }
 
 #[path = "sftp_server.rs"]
-mod sftp_server;
+pub(crate) mod sftp_server;
 
 /// The folder the test server's SFTP shows as "/".
 fn served() -> std::path::PathBuf {
@@ -232,7 +232,7 @@ fn fake_tar(command: &str) -> String {
 
 /// What the pretend server prints for a command.
 fn answer(command: &str) -> String {
-    if command == "command -v tar" {
+    if command == "command -v tar" && std::env::var_os("STB_TEST_NO_TAR").is_none() {
         return "/usr/bin/tar\n".into();
     }
     if command.contains("tar -") {

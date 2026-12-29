@@ -74,6 +74,9 @@ windows-core = "=0.62.2"
 [dev-dependencies]
 rand = "0.10"
 
+[build-dependencies]
+embed-resource = "3"
+
 # minify-html without lightningcss defaults, see vendor/minify-html/Cargo.toml
 [patch.crates-io]
 minify-html = { path = "vendor/minify-html" }

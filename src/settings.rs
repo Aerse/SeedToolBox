@@ -315,7 +315,7 @@ impl Shell {
                         ),
                 );
         let about = section("关于").child(div().text_xs().child(format!(
-            "SeedToolBox RS {}　github.com/Aerse/SeedToolBox",
+            "SeedToolBox {}　github.com/Aerse/SeedToolBox",
             env!("CARGO_PKG_VERSION")
         )));
         div()

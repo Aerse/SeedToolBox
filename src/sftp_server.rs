@@ -8,6 +8,10 @@ use russh_sftp::protocol::{
     Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, Status, StatusCode,
 };
 
+/// Permissions received by `setstat`, by path.
+pub static SET_MODES: std::sync::Mutex<std::collections::BTreeMap<String, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 pub struct Disk {
     pub root: PathBuf,
     /// Folder handles already listed.
@@ -133,9 +137,13 @@ impl russh_sftp::server::Handler for Disk {
         &mut self,
         id: u32,
         path: String,
-        _: FileAttributes,
+        attrs: FileAttributes,
     ) -> Result<Status, StatusCode> {
         self.attrs(self.path(&path))?;
+        // Windows has no mode bits; keep the request so a test can read it.
+        if let Some(mode) = attrs.permissions {
+            SET_MODES.lock().unwrap().insert(path, mode);
+        }
         done(id, Ok(()))
     }
 
@@ -143,9 +151,10 @@ impl russh_sftp::server::Handler for Disk {
         if !self.path(&path).is_dir() {
             return Err(StatusCode::NoSuchFile);
         }
+        // Unique per open, or two listings of one folder would share their state.
         Ok(Handle {
             id,
-            handle: path.into_bytes().into(),
+            handle: format!("{id}:{path}").into_bytes().into(),
         })
     }
 
@@ -153,7 +162,8 @@ impl russh_sftp::server::Handler for Disk {
         if !self.listed.insert(handle.as_bytes().to_vec()) {
             return Err(StatusCode::Eof);
         }
-        let path = self.path(&String::from_utf8_lossy(handle.as_bytes()));
+        let name = String::from_utf8_lossy(handle.as_bytes());
+        let path = self.path(name.split_once(':').map_or("", |(_, path)| path));
         let files = std::fs::read_dir(path)
             .map_err(|_| StatusCode::Failure)?
             .filter_map(Result::ok)
