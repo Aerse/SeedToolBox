@@ -45,7 +45,7 @@ pub fn page_commands() -> &'static [(&'static str, &'static str)] {
     &PAGES
 }
 
-const TOOLS: [(&str, &str, &str); 31] = [
+const TOOLS: [(&str, &str, &str); 30] = [
     ("开发调试", "diff", "文本对比"),
     ("格式与编码", "encode", "编码转换"),
     ("格式与编码", "base64", "Base64 编解码"),
@@ -75,7 +75,6 @@ const TOOLS: [(&str, &str, &str); 31] = [
     ("系统工具", "monitor", "系统监控"),
     ("图片", "color", "颜色"),
     ("图片", "history", "截图历史"),
-    ("开发调试", "claude", "Claude 工作台"),
     ("", "tools", "屏幕工具"),
 ];
 
@@ -97,7 +96,7 @@ const GROUPS: [(&str, &[&str]); 5] = [
     ),
     (
         "开发与网络",
-        &["api", "claude", "network", "hosts", "env-vars", "services"],
+        &["api", "network", "hosts", "env-vars", "services"],
     ),
     ("图片与屏幕", &["tools", "image", "color", "history"]),
     ("文件", &["rename", "duplicates", "diskusage", "compress"]),
@@ -206,7 +205,6 @@ fn entry_of(id: &str) -> &str {
 /// The old version's icon for each tool.
 fn glyph(id: &str) -> &'static str {
     match id {
-        "claude" => "\u{E99A}",
         "tools" => "\u{E7A8}",
         "format" => "\u{E943}",
         "convert" => "\u{E9D5}",
@@ -435,10 +433,6 @@ impl Toolbox {
         let shown = TOOLS[self.current].1 == "services";
         self.services
             .update(cx, |view, cx| view.set_shown(shown, cx));
-        // Its own window: it opens whenever the page is shown.
-        if TOOLS[self.current].1 == "claude" {
-            cx.defer(crate::claude::open);
-        }
         if TOOLS[self.current].1 == "sound" {
             self.sound.update(cx, |view, cx| view.refresh(cx));
         }

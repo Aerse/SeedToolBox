@@ -17,3 +17,12 @@ cp assets/ocr/onnxruntime.dll target/release/Ocr/
 cp assets/conpty/{conpty.dll,OpenConsole.exe} target/release/
 cp assets/conpty/LICENSE.txt target/release/ConPty-LICENSE.txt
 ```
+
+## 安装 / 更新
+
+```powershell
+cargo build --release
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # 默认装到 E:\SeedToolBox
+```
+
+脚本只替换程序文件，不动安装目录里的 `Data`。正在运行的工作台不会被关掉，下次打开时换成新版。

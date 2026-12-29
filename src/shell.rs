@@ -424,29 +424,9 @@ impl Shell {
         page: Page,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let active = self.page == page;
-        div()
-            .id(label)
-            .py_2()
-            .rounded_lg()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_1()
-            .cursor_pointer()
-            .text_color(rgb(if active { style::ACCENT } else { style::MUTED }))
-            .when(active, |d| d.bg(rgb(style::ACCENT_SOFT)))
-            .when(!active, |d| d.hover(|d| d.bg(rgb(style::HOVER))))
-            .child(
-                div()
-                    .font_family(style::ICON_FONT)
-                    .text_size(px(18.))
-                    .child(glyph),
-            )
-            .child(div().text_size(px(11.)).child(label))
+        nav_item(glyph, label, self.page == page)
             .on_click(cx.listener(move |this, _, window, cx| this.open(page, window, cx)))
     }
-
     pub fn apply_hotkey(&mut self, text: String, cx: &mut Context<Self>) {
         let data = &self.launcher.read(cx).data;
         let owner = data
@@ -664,6 +644,29 @@ impl Shell {
     }
 }
 
+/// A button in the left navigation.
+fn nav_item(glyph: &'static str, label: &'static str, active: bool) -> Stateful<Div> {
+    div()
+        .id(label)
+        .py_2()
+        .rounded_lg()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .cursor_pointer()
+        .text_color(rgb(if active { style::ACCENT } else { style::MUTED }))
+        .when(active, |d| d.bg(rgb(style::ACCENT_SOFT)))
+        .when(!active, |d| d.hover(|d| d.bg(rgb(style::HOVER))))
+        .child(
+            div()
+                .font_family(style::ICON_FONT)
+                .text_size(px(18.))
+                .child(glyph),
+        )
+        .child(div().text_size(px(11.)).child(label))
+}
+
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.page {
@@ -710,6 +713,17 @@ impl Render for Shell {
             .child(self.nav("\u{E70B}", "笔记", Page::Notes, cx))
             .child(self.nav("\u{E77F}", "剪贴板", Page::Clipboard, cx))
             .child(self.nav("\u{E90F}", "工具", Page::Tools, cx))
+            .child(
+                // Its own window, so it is never the current page.
+                nav_item("\u{E99A}", "工作台", false)
+                    .on_click(cx.listener(|_, _, _, cx| cx.defer(crate::claude::open))),
+            )
+            .when(crate::orca::installed(), |d| {
+                d.child(
+                    nav_item("\u{E716}", "Orca", false)
+                        .on_click(cx.listener(|_, _, _, _| crate::orca::open())),
+                )
+            })
             .child(div().flex_1())
             .child(self.nav("\u{E713}", "设置", Page::Settings, cx));
         div()

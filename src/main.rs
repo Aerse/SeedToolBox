@@ -88,6 +88,7 @@ mod ocrlayout;
 mod ocrtable;
 mod ocrview;
 mod ocrwin;
+mod orca;
 mod osc7;
 mod pack;
 mod pagestate;
