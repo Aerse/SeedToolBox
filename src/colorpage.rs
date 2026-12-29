@@ -215,7 +215,7 @@ fn section(title: &'static str) -> Div {
 }
 
 impl Render for ColorPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let color = self.color;
         let favorite = self.is_favorite(color);
         let [r, g, b] = color;
@@ -249,13 +249,11 @@ impl Render for ColorPage {
             .flex_col()
             .gap_2()
             .p_3()
-            .child(div().text_lg().child("颜色"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(HINT))
-                    .child("HEX / RGB / HSL 转换、取色记录、收藏和对比度检查"),
-            )
+            .children(crate::style::heading(
+                window,
+                "颜色",
+                "HEX / RGB / HSL 转换、取色记录、收藏和对比度检查",
+            ))
             .child(
                 div()
                     .flex()

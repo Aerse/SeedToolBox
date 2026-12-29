@@ -38,7 +38,7 @@ fn area(state: &Entity<TextareaState>) -> Div {
 }
 
 impl ApiView {
-    fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tab_strip(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let chips = self.tabs.iter().enumerate().map(|(i, tab)| {
             let key = tab.key;
             let name = match tab.draft.name.as_str() {
@@ -84,13 +84,17 @@ impl ApiView {
             )
             .collect();
         let view = cx.entity();
+        // 窄窗口下环境按钮单独占一行，避免被裁掉。
         div()
             .flex()
             .items_start()
             .gap_2()
+            .when(narrow, |d| d.flex_wrap())
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .when(narrow, |d| d.flex_none().w_full())
                     .flex()
                     .flex_wrap()
                     .gap_1()
@@ -490,20 +494,23 @@ impl ApiView {
 }
 
 impl Render for ApiView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = crate::style::narrow(window);
+        let browsing = narrow && self.browsing;
         let request = self.request_pane(cx).into_any_element();
         let response = self.response_pane(cx).into_any_element();
         let split = div()
             .flex_1()
             .min_h_0()
             .flex()
-            .when(!self.data.side_by_side, |d| d.flex_col())
+            .when(narrow || !self.data.side_by_side, |d| d.flex_col())
             .gap_1()
             .child(div().flex_1().min_h_0().min_w_0().child(request))
             .child(div().flex_1().min_h_0().min_w_0().child(response));
         div()
             .size_full()
             .flex()
+            .when(narrow, |d| d.flex_col())
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if !e.keystroke.modifiers.control {
                     return;
@@ -526,31 +533,62 @@ impl Render for ApiView {
                     cx.notify();
                 }),
             )
-            .child(self.sidebar(cx))
-            .child(
-                div()
-                    .id("api-sidebar-edge")
-                    .w(px(4.))
-                    .h_full()
-                    .flex_none()
-                    .cursor_col_resize()
-                    .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| SidebarEdge)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .p_1()
-                    .gap_1()
-                    .child(self.tab_strip(cx))
-                    .map(|d| match &self.panel {
-                        Some(panel) => d.child(div().flex_1().min_h_0().child(panel.clone())),
-                        None => d.child(split),
-                    })
-                    .child(div().child(self.status.clone())),
-            )
+            .when(narrow, |d| {
+                let label = if browsing {
+                    "← 返回请求"
+                } else {
+                    "集合与历史"
+                };
+                d.child(
+                    div().flex_none().flex().px_2().child(
+                        Button::new("api-browse")
+                            .small()
+                            .label(label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.browsing = !this.browsing;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
+            .when(!narrow, |d| {
+                d.child(self.sidebar(false, cx)).child(
+                    div()
+                        .id("api-sidebar-edge")
+                        .w(px(4.))
+                        .h_full()
+                        .flex_none()
+                        .cursor_col_resize()
+                        .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| SidebarEdge)),
+                )
+            })
+            .when(browsing, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(self.sidebar(true, cx)),
+                )
+            })
+            .when(!browsing, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .p_1()
+                        .gap_1()
+                        .child(self.tab_strip(narrow, cx))
+                        .map(|d| match &self.panel {
+                            Some(panel) => d.child(div().flex_1().min_h_0().child(panel.clone())),
+                            None => d.child(split),
+                        })
+                        .child(div().child(self.status.clone())),
+                )
+            })
     }
 }
 

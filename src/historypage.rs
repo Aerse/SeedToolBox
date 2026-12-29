@@ -205,7 +205,7 @@ impl HistoryPage {
 }
 
 impl Render for HistoryPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = if !self.enabled {
             "截图历史已在设置中关闭".to_string()
         } else if self.files.is_empty() {
@@ -225,13 +225,11 @@ impl Render for HistoryPage {
             .flex_col()
             .gap_2()
             .p_3()
-            .child(div().text_lg().child("截图历史"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(HINT))
-                    .child("最近复制、保存或贴出的截图，保存在程序目录的 Data\\captures"),
-            )
+            .children(crate::style::heading(
+                window,
+                "截图历史",
+                "最近复制、保存或贴出的截图，保存在程序目录的 Data\\captures",
+            ))
             .child(
                 div()
                     .flex()

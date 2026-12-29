@@ -147,8 +147,19 @@ impl StartupView {
     }
 }
 
-fn row(cells: [AnyElement; 4]) -> Div {
+fn row(cells: [AnyElement; 4], narrow: bool) -> Div {
     let [state, name, source, command] = cells;
+    if narrow {
+        return div()
+            .flex_none()
+            .flex()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .child(div().w(px(90.)).flex_none().truncate().child(state))
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(div().w(px(140.)).flex_none().truncate().child(source));
+    }
     div()
         .flex_none()
         .flex()
@@ -162,7 +173,7 @@ fn row(cells: [AnyElement; 4]) -> Div {
 }
 
 impl Render for StartupView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.message.clone().unwrap_or_else(|| {
             format!(
                 "共 {} 项，启用 {} 项  HKLM 和所有用户的启动文件夹需要管理员权限；双击切换",
@@ -170,17 +181,21 @@ impl Render for StartupView {
                 self.items.iter().filter(|i| i.enabled).count()
             )
         });
+        let narrow = crate::style::narrow(window);
         let rows: Vec<_> = self
             .items
             .iter()
             .enumerate()
             .map(|(index, i)| {
-                row([
-                    i.state().into_any_element(),
-                    i.name.clone().into_any_element(),
-                    i.source.label().into_any_element(),
-                    i.command.clone().into_any_element(),
-                ])
+                row(
+                    [
+                        i.state().into_any_element(),
+                        i.name.clone().into_any_element(),
+                        i.source.label().into_any_element(),
+                        i.command.clone().into_any_element(),
+                    ],
+                    narrow,
+                )
                 .id(("startup", index))
                 .cursor_pointer()
                 .when(self.selected == Some(index), |d| {
@@ -254,12 +269,17 @@ impl Render for StartupView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_lg().child("启动项"))
-            .child(div().text_sm().text_color(rgb(crate::style::MUTED)).child(
+            .children(crate::style::heading(
+                window,
+                "启动项",
                 "开机自动运行的程序（注册表 Run 键和启动文件夹）；禁用时移到备份位置，可随时恢复",
             ))
             .child(toolbar)
-            .child(row(header).text_sm().text_color(rgb(crate::style::MUTED)))
+            .child(
+                row(header, narrow)
+                    .text_sm()
+                    .text_color(rgb(crate::style::MUTED)),
+            )
             .child(
                 div()
                     .id("startup-list")

@@ -315,10 +315,47 @@ impl Shell {
                                 }),
                         ),
                 );
+        let tools =
+            div().child(
+                div().flex().flex_wrap().gap_3().children(
+                    crate::toolbox::entries()
+                        .into_iter()
+                        .map(|(id, name, shown)| {
+                            Checkbox::new(id)
+                                .label(name)
+                                .checked(shown)
+                                .on_click(cx.listener(move |_, checked: &bool, _, cx| {
+                                    crate::toolbox::set_shown(id, *checked);
+                                    cx.notify();
+                                }))
+                        }),
+                ),
+            );
         let about = section("关于").child(div().text_xs().child(format!(
             "SeedToolBox {}　github.com/Aerse/SeedToolBox",
             env!("CARGO_PKG_VERSION")
         )));
+        let screens = self.screens.clone().into_any_element();
+        let sync = crate::sync::ui::view(&self.sync, cx).into_any_element();
+        let folds = [
+            ("显示的工具", tools.into_any_element()),
+            ("截图与录屏", screens),
+            ("多设备同步", sync),
+            (
+                "数据与关于",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(data)
+                    .child(about)
+                    .into_any_element(),
+            ),
+        ];
+        let folds: Vec<_> = folds
+            .into_iter()
+            .map(|(title, body)| self.fold(title, body, cx))
+            .collect();
         div()
             .id("settings")
             .size_full()
@@ -329,12 +366,39 @@ impl Shell {
             .gap_4()
             .child(general)
             .child(keys)
-            .child(self.screens.clone())
-            .child(crate::sync::ui::view(&self.sync, cx))
             .child(div().text_sm().child(self.status.clone()))
-            .child(data)
-            .child(about)
+            .child(div().flex().flex_col().gap_2().children(folds))
             .into_any_element()
+    }
+
+    /// A section that shows its title only, until clicked. One is open at a time.
+    fn fold(&self, title: &'static str, body: AnyElement, cx: &mut Context<Self>) -> Div {
+        let open = self.unfolded == Some(title);
+        let arrow = if open { "▾" } else { "▸" };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id(title)
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(crate::style::BORDER))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(crate::style::HOVER)))
+                    .flex()
+                    .justify_between()
+                    .child(title)
+                    .child(arrow)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.unfolded = (this.unfolded != Some(title)).then_some(title);
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| d.child(body))
     }
 
     fn choose_backup(&mut self, cx: &mut Context<Self>) {

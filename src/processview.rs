@@ -210,7 +210,7 @@ fn row(cells: [AnyElement; 5]) -> Div {
 }
 
 impl Render for ProcessView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = true;
         let view = cx.entity();
         let shown = self.shown(cx);
@@ -348,13 +348,11 @@ impl Render for ProcessView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_lg().child("进程"))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(crate::style::MUTED))
-                    .child("查看正在运行的进程和内存占用，结束进程或打开文件位置"),
-            )
+            .children(crate::style::heading(
+                window,
+                "进程",
+                "查看正在运行的进程和内存占用，结束进程或打开文件位置",
+            ))
             .child(toolbar)
             .child(row(header).text_sm().text_color(rgb(crate::style::MUTED)))
             .child(list)

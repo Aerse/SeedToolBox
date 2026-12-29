@@ -57,7 +57,7 @@ impl KeepAwakeView {
 }
 
 impl Render for KeepAwakeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
         let (active, display) = (state.active, state.display);
         let status = if self.error {
@@ -86,13 +86,11 @@ impl Render for KeepAwakeView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_lg().child("保持唤醒"))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(crate::style::MUTED))
-                    .child("阻止电脑自动睡眠，适合下载、编译、演示等场景；托盘菜单也可以一键开关"),
-            )
+            .children(crate::style::heading(
+                window,
+                "保持唤醒",
+                "阻止电脑自动睡眠，适合下载、编译、演示等场景；托盘菜单也可以一键开关",
+            ))
             .child(
                 Checkbox::new("forever")
                     .label("一直保持，直到手动停止")

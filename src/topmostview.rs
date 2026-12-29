@@ -68,7 +68,7 @@ impl TopmostView {
 }
 
 impl Render for TopmostView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.filter.read(cx).value().trim().to_lowercase();
         let mut shown: Vec<&WindowEntry> = self
             .windows
@@ -162,7 +162,7 @@ impl Render for TopmostView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_lg().child("窗口置顶"))
+            .children((!crate::style::narrow(window)).then(|| div().text_lg().child("窗口置顶")))
             .child(
                 div()
                     .flex()

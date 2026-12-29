@@ -47,6 +47,8 @@ pub struct ApiView {
     body_view: usize,
     preview: preview::Cache,
     show_history: bool,
+    /// The narrow layout is showing the collections instead of the request.
+    browsing: bool,
     /// Folders the user has folded.
     closed: std::collections::HashSet<String>,
     filter: Entity<gpui_kit::component::input::InputState>,
@@ -81,6 +83,7 @@ impl ApiView {
             body_view: 0,
             preview: Default::default(),
             show_history: false,
+            browsing: false,
             closed: Default::default(),
             filter,
             _filter: filtering,

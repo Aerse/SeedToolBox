@@ -326,7 +326,7 @@ impl ApiView {
             )
     }
 
-    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let history = self.show_history;
         let pick = |id: &'static str, label: &'static str, value: bool| {
             Button::new(id)
@@ -335,7 +335,10 @@ impl ApiView {
                 .when(history == value, |b| b.primary())
         };
         div()
-            .w(px(self.data.sidebar_width.clamp(180., 500.) as f32))
+            .when(narrow, |d| d.flex_1().min_w_0())
+            .when(!narrow, |d| {
+                d.w(px(self.data.sidebar_width.clamp(180., 500.) as f32))
+            })
             .h_full()
             .flex()
             .flex_col()

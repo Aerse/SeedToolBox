@@ -250,7 +250,7 @@ impl crate::pagestate::Persist for ConvertView {
 }
 
 impl Render for ConvertView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let row = || div().flex().flex_wrap().items_center().gap_1();
         let from = self.choice(
             "from",
@@ -375,6 +375,7 @@ impl Render for ConvertView {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .when(crate::style::narrow(window), |d| d.flex_col())
                     .gap_2()
                     .child(left)
                     .child(right),

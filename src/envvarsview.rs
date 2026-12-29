@@ -343,7 +343,7 @@ impl EnvVarsView {
 }
 
 impl Render for EnvVarsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.filter.read(cx).value().trim().to_lowercase();
         let status = self.message.clone().unwrap_or_else(|| {
             let mut text = format!(
@@ -447,8 +447,9 @@ impl Render for EnvVarsView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_lg().child("环境变量"))
-            .child(div().text_sm().text_color(rgb(crate::style::MUTED)).child(
+            .children(crate::style::heading(
+                window,
+                "环境变量",
                 "编辑用户和系统环境变量；系统变量需要管理员权限，每次保存前会备份到 Data\\env-backup",
             ))
             .child(toolbar)

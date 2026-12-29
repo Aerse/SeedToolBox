@@ -281,7 +281,7 @@ impl crate::pagestate::Persist for CodecView {
 }
 
 impl Render for CodecView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let names: &[&str] = if self.base { &BASES } else { &MODES };
         let option = if self.base {
             "URL 安全（无填充）"
@@ -368,6 +368,7 @@ impl Render for CodecView {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .when(crate::style::narrow(window), |d| d.flex_col())
                     .gap_2()
                     .child(self.column(false, cx))
                     .child(self.column(true, cx)),

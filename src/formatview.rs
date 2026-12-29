@@ -399,7 +399,7 @@ impl crate::pagestate::Persist for FormatView {
 }
 
 impl Render for FormatView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let row = || div().flex().flex_wrap().items_center().gap_1();
         let languages = row().children(LANGUAGES.iter().enumerate().map(|(i, name)| {
             Button::new(("language", i))
@@ -540,6 +540,7 @@ impl Render for FormatView {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .when(crate::style::narrow(window), |d| d.flex_col())
                     .gap_2()
                     .child(left)
                     .child(right),

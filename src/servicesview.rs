@@ -369,7 +369,7 @@ fn read_form(id: u64, values: &[String]) -> Result<Service, String> {
 mod dockerpane;
 
 impl Render for ServicesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = true;
         let tabs = ["我的服务", "Docker 容器"]
             .into_iter()
@@ -406,8 +406,9 @@ impl Render for ServicesView {
             .flex_col()
             .gap_2()
             .p_4()
-            .child(div().text_lg().child("本地服务"))
-            .child(div().text_sm().text_color(rgb(crate::style::MUTED)).child(
+            .children(crate::style::heading(
+                window,
+                "本地服务",
                 "把常用的开发服务（npm run dev、python、dotnet run…）存起来一键启停、看输出；也能管理 Docker 容器",
             ))
             .child(div().flex().gap_1().children(tabs))

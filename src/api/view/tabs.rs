@@ -110,6 +110,7 @@ impl ApiView {
 
     pub(super) fn select_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = i;
+        self.browsing = false;
         self.load_inputs(window, cx);
         self.persist();
     }
@@ -121,6 +122,7 @@ impl ApiView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.browsing = false;
         self.push_tab(request_id, draft);
         self.select_tab(self.tabs.len() - 1, window, cx);
     }

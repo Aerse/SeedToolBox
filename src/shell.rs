@@ -52,6 +52,8 @@ pub struct Shell {
     item_hotkeys: (Vec<(String, String)>, Vec<Option<u32>>),
     /// The settings page lists every hotkey, not only the common ones.
     pub more_hotkeys: bool,
+    /// The folded settings section that is open.
+    pub unfolded: Option<&'static str>,
     bounds_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -137,6 +139,7 @@ impl Shell {
             capturing: None,
             capture: cx.focus_handle(),
             item_hotkeys: Default::default(),
+            unfolded: None,
             more_hotkeys: false,
             bounds_task: None,
             _subscriptions: subscriptions,
@@ -567,20 +570,15 @@ impl Shell {
 }
 
 /// The buttons under the launcher: (glyph, tile colour, label).
-const QUICK: [(&str, u32, &str); 13] = [
+const QUICK: [(&str, u32, &str); 8] = [
     ("\u{E7A8}", 0x0078D4, "截图"),
     ("\u{E7C8}", 0xD13438, "录屏"),
     ("\u{E8D2}", 0x00A67E, "识字"),
     ("\u{EF3C}", 0xE3008C, "取色"),
     ("\u{E77F}", 0x0078D4, "剪贴板"),
     ("\u{E70B}", 0xE74856, "便签"),
-    ("\u{E943}", 0x8764B8, "开发工具"),
     ("\u{E823}", 0x00A67E, "提醒"),
-    ("\u{E9D2}", 0x038387, "系统监控"),
-    ("\u{E767}", 0x4A67C8, "声音亮度"),
     ("\u{E8FD}", 0xF7630C, "全部工具"),
-    ("\u{E756}", 0xE3A21A, "终端 / SSH"),
-    ("\u{E99A}", 0xD97757, "Claude 工作台"),
 ];
 
 impl Shell {
@@ -591,7 +589,7 @@ impl Shell {
         div()
             .flex_none()
             .grid()
-            .grid_cols(5)
+            .grid_cols(4)
             .gap_1()
             .mx_3()
             .mb_3()
@@ -660,21 +658,8 @@ impl Shell {
             "剪贴板" => self.quick_paste(cx),
             "便签" => self.notes.update(cx, |notes, cx| notes.create(cx)),
             "提醒" => self.run(Command::Reminders, window, cx),
-            "终端 / SSH" => self.open(Page::Terminal, window, cx),
-            "Claude 工作台" => cx.defer(crate::claude::open),
             // 全部工具 keeps the tool that was last open.
-            _ => {
-                self.open(Page::Tools, window, cx);
-                let tool = match label {
-                    "开发工具" => "format",
-                    "系统监控" => "monitor",
-                    "声音亮度" => "sound",
-                    _ => return,
-                };
-                if let Some(tools) = &self.tools {
-                    tools.update(cx, |tools, cx| tools.show(tool, cx));
-                }
-            }
+            _ => self.open(Page::Tools, window, cx),
         }
     }
 }

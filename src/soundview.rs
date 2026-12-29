@@ -222,6 +222,7 @@ impl SoundView {
         section: usize,
         caption: &'static str,
         empty: &'static str,
+        narrow: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let rows = [&self.outputs, &self.inputs, &self.apps, &self.screens][section];
@@ -230,6 +231,7 @@ impl SoundView {
             .enumerate()
             .map(|(index, row)| {
                 let right = div().flex().items_center().gap_3().flex_none();
+                let right = right.when(narrow, |d| d.w_full().justify_end());
                 let right = match (&row.control, &row.slider) {
                     (Control::Other(id), _) => {
                         let id = id.clone();
@@ -246,7 +248,12 @@ impl SoundView {
                         )
                     }
                     (control, Some(slider)) => right
-                        .child(div().w(px(220.)).child(Slider::new(slider)))
+                        .child(
+                            div()
+                                .when(narrow, |d| d.flex_1())
+                                .when(!narrow, |d| d.w(px(220.)))
+                                .child(Slider::new(slider)),
+                        )
                         .child(
                             div()
                                 .w(px(44.))
@@ -271,6 +278,7 @@ impl SoundView {
                 let is_default = matches!(row.control, Control::Device(_));
                 div()
                     .flex()
+                    .when(narrow, |d| d.flex_wrap())
                     .items_center()
                     .gap_2()
                     .px_3()
@@ -285,6 +293,7 @@ impl SoundView {
                                 .px_1()
                                 .rounded_sm()
                                 .bg(rgb(0x0e639c))
+                                .text_color(rgb(0xffffff))
                                 .text_xs()
                                 .child("默认"),
                         )
@@ -310,7 +319,8 @@ impl SoundView {
 }
 
 impl Render for SoundView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = crate::style::narrow(window);
         let screens = if self.reading_screens {
             "正在读取显示器…"
         } else {
@@ -321,15 +331,16 @@ impl Render for SoundView {
                 .flex()
                 .flex_col()
                 .gap_4()
-                .child(self.section(0, "输出设备", "没有可用的设备", cx))
-                .child(self.section(1, "输入设备", "没有可用的设备", cx))
+                .child(self.section(0, "输出设备", "没有可用的设备", narrow, cx))
+                .child(self.section(1, "输入设备", "没有可用的设备", narrow, cx))
                 .child(self.section(
                     2,
                     "程序音量（当前输出设备）",
                     "现在没有程序在用这个设备",
+                    narrow,
                     cx,
                 ))
-                .child(self.section(3, "屏幕亮度", screens, cx))
+                .child(self.section(3, "屏幕亮度", screens, narrow, cx))
                 .child(div().text_xs().text_color(rgb(crate::style::MUTED)).child(
                     "可以在设置页给「切换到下一个输出设备」「麦克风静音」「亮度 +/-」设快捷键",
                 ));
@@ -339,12 +350,11 @@ impl Render for SoundView {
             .flex_col()
             .gap_2()
             .p_3()
-            .child(div().text_lg().child("声音与亮度"))
-            .child(
-                div().text_sm().text_color(rgb(crate::style::MUTED)).child(
-                    "切换耳机和音箱、调每个程序的音量、调显示器亮度；外接显示器需要支持 DDC/CI",
-                ),
-            )
+            .children(crate::style::heading(
+                window,
+                "声音与亮度",
+                "切换耳机和音箱、调每个程序的音量、调显示器亮度；外接显示器需要支持 DDC/CI",
+            ))
             .child(
                 div()
                     .flex()

@@ -80,33 +80,128 @@ const TOOLS: [(&str, &str, &str); 31] = [
 ];
 
 /// The sidebar's groups and the order of the tools in each.
-const GROUPS: [(&str, &[&str]); 7] = [
-    ("", &["tools"]),
+const GROUPS: [(&str, &[&str]); 5] = [
     (
-        "格式与编码",
-        &["format", "convert", "encode", "base64", "time"],
-    ),
-    (
-        "开发调试",
-        &["regex", "diff", "jwt", "hash", "generator", "api", "claude"],
-    ),
-    ("图片", &["image", "imagebase64", "color", "history"]),
-    ("文件", &["rename", "duplicates", "diskusage", "compress"]),
-    ("系统与网络", &["network", "hosts"]),
-    (
-        "系统工具",
+        "文本与编码",
         &[
+            "format",
+            "convert",
+            "encode",
+            "time",
+            "regex",
+            "diff",
+            "jwt",
+            "hash",
+            "generator",
+        ],
+    ),
+    (
+        "开发与网络",
+        &["api", "claude", "network", "hosts", "env-vars", "services"],
+    ),
+    ("图片与屏幕", &["tools", "image", "color", "history"]),
+    ("文件", &["rename", "duplicates", "diskusage", "compress"]),
+    (
+        "本机管理",
+        &[
+            "processes",
+            "startup",
+            "monitor",
+            "sound",
             "keep-awake",
             "topmost",
-            "env-vars",
-            "startup",
-            "processes",
-            "services",
-            "sound",
-            "monitor",
         ],
     ),
 ];
+
+/// Tools that share one sidebar entry, the first, and are switched by tabs.
+const PAIRS: [[(&str, &str); 2]; 2] = [
+    [("encode", "编码转换"), ("base64", "Base64")],
+    [("image", "格式转换"), ("imagebase64", "Base64")],
+];
+
+const RECENT_FILE: &str = "recent-tools";
+/// Two rows of the narrow menu.
+const RECENT: usize = 6;
+
+const HIDDEN_FILE: &str = "hidden-tools";
+/// Left out of the menu until ticked in the settings. They still open from the
+/// launcher's search and from hotkeys.
+const HIDDEN_BY_DEFAULT: [&str; 11] = [
+    "processes",
+    "startup",
+    "diskusage",
+    "duplicates",
+    "monitor",
+    "keep-awake",
+    "topmost",
+    "jwt",
+    "regex",
+    "hash",
+    "time",
+];
+
+static HIDDEN: std::sync::LazyLock<std::sync::Mutex<Vec<String>>> =
+    std::sync::LazyLock::new(|| {
+        // No file yet is not the same as nothing hidden.
+        let saved: Option<Vec<String>> = crate::store::load_json(HIDDEN_FILE);
+        std::sync::Mutex::new(
+            saved.unwrap_or_else(|| HIDDEN_BY_DEFAULT.map(str::to_string).to_vec()),
+        )
+    });
+
+fn hidden() -> std::sync::MutexGuard<'static, Vec<String>> {
+    HIDDEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// (id, name, shown) of every sidebar entry, for the settings page.
+pub fn entries() -> Vec<(&'static str, &'static str, bool)> {
+    let hidden = hidden();
+    GROUPS
+        .iter()
+        .flat_map(|(_, ids)| ids.iter())
+        .filter_map(|id| index_of(id))
+        .map(|index| {
+            let (_, id, name) = TOOLS[index];
+            (id, name, !hidden.iter().any(|other| other == id))
+        })
+        .collect()
+}
+
+pub fn set_shown(id: &str, shown: bool) {
+    let mut hidden = hidden();
+    hidden.retain(|other| other != id);
+    if !shown {
+        hidden.push(id.to_string());
+    }
+    if let Err(error) = crate::store::save_json(HIDDEN_FILE, &*hidden) {
+        eprintln!("saving hidden tools: {error}");
+    }
+}
+
+/// The groups without the hidden tools, and without the groups left empty.
+fn visible_groups() -> Vec<(&'static str, Vec<&'static str>)> {
+    let hidden = hidden();
+    GROUPS
+        .iter()
+        .map(|&(group, ids)| {
+            let ids = ids.iter().copied();
+            let ids = ids.filter(|id| !hidden.iter().any(|other| other == id));
+            (group, ids.collect::<Vec<_>>())
+        })
+        .filter(|(_, ids)| !ids.is_empty())
+        .collect()
+}
+
+/// The sidebar entry that stands for `id`.
+fn entry_of(id: &str) -> &str {
+    PAIRS
+        .iter()
+        .find(|pair| pair[1].0 == id)
+        .map_or(id, |pair| pair[0].0)
+}
 
 /// The old version's icon for each tool.
 fn glyph(id: &str) -> &'static str {
@@ -155,6 +250,10 @@ impl EventEmitter<crate::screenpage::Pick> for Toolbox {}
 pub struct Toolbox {
     current: usize,
     collapsed: bool,
+    /// The tool menu of the narrow layout is open.
+    menu: bool,
+    /// Sidebar entries, most recently picked first.
+    recent: Vec<String>,
     views: [AnyView; 31],
     services: Entity<ServicesView>,
     sound: Entity<SoundView>,
@@ -251,6 +350,8 @@ impl Toolbox {
             history: history.clone(),
             current: index_of("format").unwrap_or(0),
             collapsed: false,
+            menu: false,
+            recent: crate::store::load_json(RECENT_FILE),
             views: [
                 diff.into(),
                 encode.into(),
@@ -309,8 +410,21 @@ impl Toolbox {
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         self.current = index;
+        self.menu = false;
+        self.remember(TOOLS[index].1);
         self.shown(cx);
         cx.notify();
+    }
+
+    fn remember(&mut self, id: &str) {
+        let id = entry_of(id);
+        self.recent.retain(|other| other != id);
+        self.recent.insert(0, id.to_string());
+        // One more than is shown: the current tool is left out of the list.
+        self.recent.truncate(RECENT + 1);
+        if let Err(error) = crate::store::save_json(RECENT_FILE, &self.recent) {
+            eprintln!("saving recent tools: {error}");
+        }
     }
 
     /// The window list is only current if it is read when its page comes up.
@@ -356,7 +470,7 @@ impl Toolbox {
             .flex()
             .flex_col()
             .gap_0p5();
-        for (group, ids) in GROUPS {
+        for (group, ids) in visible_groups() {
             if !self.collapsed && !group.is_empty() {
                 list = list.child(
                     div()
@@ -378,7 +492,7 @@ impl Toolbox {
                         .rounded_md()
                         .text_sm()
                         .cursor_pointer()
-                        .when(index == self.current, |d| {
+                        .when(id == entry_of(TOOLS[self.current].1), |d| {
                             d.bg(rgb(crate::style::ACCENT_SOFT))
                         })
                         .hover(|d| d.bg(rgb(crate::style::HOVER)))
@@ -413,14 +527,134 @@ impl Toolbox {
     }
 }
 
-impl Render for Toolbox {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().flex().child(self.sidebar(cx)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(self.views[self.current].clone()),
+impl Toolbox {
+    /// The narrow layout's title button, which opens the tool menu.
+    fn menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = entry_of(TOOLS[self.current].1);
+        let name = index_of(id).map_or("", |index| TOOLS[index].2);
+        let arrow = if self.menu { "▴" } else { "▾" };
+        div().flex_none().px_2().py_1().flex().child(
+            Button::new("tool-menu")
+                .ghost()
+                .label(format!("☰  {name}  {arrow}"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = !this.menu;
+                    cx.notify();
+                })),
         )
+    }
+
+    /// Every tool as a grid of buttons, in place of the page.
+    fn menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = entry_of(TOOLS[self.current].1);
+        let mut list = div()
+            .id("tool-grid")
+            .size_full()
+            .overflow_y_scroll()
+            .px_3()
+            .pb_3()
+            .flex()
+            .flex_col()
+            .gap_2();
+        let groups = visible_groups();
+        let recent: Vec<&str> = self
+            .recent
+            .iter()
+            .map(String::as_str)
+            .filter(|id| *id != current && groups.iter().any(|(_, ids)| ids.contains(id)))
+            .take(RECENT)
+            .collect();
+        let recent = (!recent.is_empty()).then_some(("最近使用", recent));
+        for (n, (group, ids)) in recent.into_iter().chain(groups).enumerate() {
+            let items = ids.iter().filter_map(|id| index_of(id)).map(|index| {
+                let (_, id, name) = TOOLS[index];
+                div()
+                    // A recent tool also appears in its group.
+                    .id((id, n))
+                    .min_w_0()
+                    .px_2()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(crate::style::BORDER))
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(id == current, |d| d.bg(rgb(crate::style::ACCENT_SOFT)))
+                    .hover(|d| d.bg(rgb(crate::style::HOVER)))
+                    .child(div().font_family("Segoe Fluent Icons").child(glyph(id)))
+                    .child(div().min_w_0().truncate().child(name))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+            });
+            list = list
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(crate::style::MUTED))
+                        .child(group),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .grid()
+                        .grid_cols(3)
+                        .gap_2()
+                        .children(items),
+                );
+        }
+        list
+    }
+
+    /// The tab strip of a shared entry.
+    fn tabs(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let current = TOOLS[self.current].1;
+        let pair = PAIRS
+            .iter()
+            .find(|pair| pair.iter().any(|tab| tab.0 == current))?;
+        Some(
+            div()
+                .flex_none()
+                .px_3()
+                .py_1()
+                .flex()
+                .gap_1()
+                .children(pair.iter().map(|&(id, label)| {
+                    Button::new(id)
+                        .label(label)
+                        .when(id == current, |b| b.primary())
+                        .when(id != current, |b| b.ghost())
+                        .on_click(cx.listener(move |this, _, _, cx| this.show(id, cx)))
+                })),
+        )
+    }
+}
+
+impl Render for Toolbox {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = crate::style::narrow(window);
+        let page = if narrow && self.menu {
+            self.menu(cx).into_any_element()
+        } else {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .children(self.tabs(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.views[self.current].clone()),
+                )
+                .into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .when(narrow, |d| d.flex_col().child(self.menu_button(cx)))
+            .when(!narrow, |d| d.child(self.sidebar(cx)))
+            .child(div().flex_1().min_w_0().min_h_0().child(page))
     }
 }
