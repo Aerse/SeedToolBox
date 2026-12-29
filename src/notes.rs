@@ -665,7 +665,7 @@ impl NotesPage {
 impl Render for NotesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let notes = self.notes.read(cx);
-        let gray = rgb(0x6a6a6a);
+        let gray = rgb(crate::style::MUTED);
         let selected = self.selected.as_ref().and_then(|id| notes.note(id));
         let on_desktop = selected.is_some_and(|n| n.open);
         let info = match selected {
@@ -703,7 +703,7 @@ impl Render for NotesPage {
                 .gap_2()
                 .p_2()
                 .rounded_md()
-                .when(chosen, |row| row.bg(rgb(0xe5f0fa)))
+                .when(chosen, |row| row.bg(rgb(crate::style::ACCENT_SOFT)))
                 .child(div().w(px(4.)).flex_none().rounded_sm().bg(color))
                 .child(
                     div()

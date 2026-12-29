@@ -105,7 +105,7 @@ fn card(index: usize, job: Arc<Job>) -> AnyElement {
         .id(("transfer", index))
         .px_2()
         .py_1()
-        .hover(|d| d.bg(rgb(0xf0f0f0)))
+        .hover(|d| d.bg(rgb(crate::style::HOVER)))
         .child(
             div()
                 .text_sm()
@@ -123,14 +123,14 @@ fn card(index: usize, job: Arc<Job>) -> AnyElement {
             div()
                 .h(px(4.))
                 .w_full()
-                .bg(rgb(0xd1d1d1))
+                .bg(rgb(crate::style::BORDER))
                 .child(div().h_full().w(relative(part)).bg(rgb(0x3b8eea))),
         )
         .child(
             div()
                 .text_xs()
                 .truncate()
-                .text_color(rgb(0x6a6a6a))
+                .text_color(rgb(crate::style::MUTED))
                 .child(detail),
         )
         .on_click(move |event, _, _| {
@@ -156,7 +156,7 @@ impl Terminals {
             .py_1()
             .text_sm()
             .cursor_pointer()
-            .text_color(rgb(0x0067c0))
+            .text_color(rgb(crate::style::ACCENT))
             .child(label)
             .on_click(cx.listener(|this, _, w, cx| {
                 let shown = this.show_transfers && this.side.is_none() && this.server.is_none();
@@ -229,7 +229,7 @@ impl Terminals {
                     div()
                         .p_1()
                         .text_xs()
-                        .text_color(rgb(0x6a6a6a))
+                        .text_color(rgb(crate::style::MUTED))
                         .child(status),
                 ),
         )

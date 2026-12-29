@@ -254,11 +254,16 @@ impl DiffView {
         let copy = diff.text(index).to_string();
         let id = ("line", index * 2 + usize::from(number.starts_with(' ')));
         cell.when_some(soft, |d, color| d.bg(color))
-            .child(div().flex_none().text_color(rgb(0x6a6a6a)).child(if mark {
-                format!("{number} {sign}")
-            } else {
-                number
-            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(crate::style::MUTED))
+                    .child(if mark {
+                        format!("{number} {sign}")
+                    } else {
+                        number
+                    }),
+            )
             .child(
                 div()
                     .id(id)
@@ -304,7 +309,7 @@ impl DiffView {
         let full = div().h(px(ROW)).w_full().min_w(px(self.row_width()));
         match row {
             Row::Gap => full
-                .text_color(rgb(0x6a6a6a))
+                .text_color(rgb(crate::style::MUTED))
                 .child("  ⋯")
                 .into_any_element(),
             Row::Unified(i) => {
@@ -335,7 +340,7 @@ impl DiffView {
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .text_color(rgb(0x6a6a6a))
+                                    .text_color(rgb(crate::style::MUTED))
                                     .child(format!("{} ", number(n))),
                             )
                             .child(diff.a[n - 1].replace('\t', "    "));
@@ -344,7 +349,11 @@ impl DiffView {
                 };
                 full.flex()
                     .child(half(left, true))
-                    .child(half(right, false).border_l_1().border_color(rgb(0xe5e5e5)))
+                    .child(
+                        half(right, false)
+                            .border_l_1()
+                            .border_color(rgb(crate::style::BORDER)),
+                    )
                     .into_any_element()
             }
         }
@@ -465,8 +474,8 @@ impl Render for DiffView {
             .flex_col()
             .gap_2()
             .p_2()
-            .bg(rgb(0xf3f3f3))
-            .text_color(rgb(0x1a1a1a))
+            .bg(rgb(crate::style::CANVAS))
+            .text_color(rgb(crate::style::TEXT))
             .child(toolbar)
             .child(
                 div()
@@ -481,7 +490,7 @@ impl Render for DiffView {
                     .flex_1()
                     .min_h_0()
                     .border_1()
-                    .border_color(rgb(0xe5e5e5))
+                    .border_color(rgb(crate::style::BORDER))
                     .font_family("Consolas")
                     .text_size(px(13.))
                     .line_height(px(ROW))

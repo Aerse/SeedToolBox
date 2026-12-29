@@ -1048,7 +1048,7 @@ impl TerminalView {
                     div()
                         .h(px(20.))
                         .px_2()
-                        .text_color(rgb(0x6a6a6a))
+                        .text_color(rgb(crate::style::MUTED))
                         .child("→/Tab 采用 · Alt+↑↓ 选择 · Esc 关闭"),
                 ),
         )

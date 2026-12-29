@@ -76,8 +76,8 @@ impl Workbench {
             .px_2()
             .py_1()
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(0xf0f0f0)))
-            .when(active, |d| d.bg(rgb(0xe5f0fa)))
+            .hover(|d| d.bg(rgb(crate::style::HOVER)))
+            .when(active, |d| d.bg(rgb(crate::style::ACCENT_SOFT)))
             .child(
                 div()
                     .flex_none()
@@ -276,7 +276,7 @@ impl Workbench {
             .rounded_md()
             .text_xs()
             .cursor_pointer()
-            .when(active, |d| d.bg(rgb(0xe5f0fa)))
+            .when(active, |d| d.bg(rgb(crate::style::ACCENT_SOFT)))
             .when(unread, |d| {
                 d.child(div().size_2().rounded_full().bg(rgb(ACCENT)))
             })
@@ -487,7 +487,7 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .bg(rgb(0xf3f3f3))
+                    .bg(rgb(crate::style::CANVAS))
                     .border_1()
                     .border_color(rgb(if active { ACCENT } else { LINE }))
                     .rounded_md()
@@ -643,8 +643,8 @@ impl Render for Workbench {
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .text_color(rgb(0x1a1a1a))
-            .bg(rgb(0xf3f3f3))
+            .text_color(rgb(crate::style::TEXT))
+            .bg(rgb(crate::style::CANVAS))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 for path in paths.paths() {
                     this.add_path(path.clone(), window, cx);

@@ -9,12 +9,13 @@ impl Terminals {
             .pl(px(6. + 10. * depth as f32))
             .pr_1()
             .py_1()
+            .rounded_md()
             .text_sm()
             .cursor_pointer()
             .flex()
             .items_center()
             .gap_1()
-            .hover(|d| d.bg(rgb(0xf0f0f0)))
+            .hover(|d| d.bg(rgb(crate::style::HOVER)))
     }
 
     fn folder_row(
@@ -30,11 +31,12 @@ impl Terminals {
         let (key, menu_path, page) = (path.to_string(), path.to_string(), cx.entity());
         let target = path.to_string();
         let row = Self::row(("group", index), depth)
-            .child(div().flex_none().text_color(rgb(0x6a6a6a)).child(if open {
-                "▾"
-            } else {
-                "▸"
-            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(crate::style::MUTED))
+                    .child(if open { "▾" } else { "▸" }),
+            )
             .child(div().truncate().child(name))
             .when(!local, |d| {
                 let under = format!("{path}/");
@@ -45,7 +47,7 @@ impl Terminals {
                     d.child(
                         div()
                             .flex_none()
-                            .text_color(rgb(0x6a6a6a))
+                            .text_color(rgb(crate::style::MUTED))
                             .child(count.to_string()),
                     )
                 })
@@ -149,7 +151,7 @@ impl Terminals {
         });
         let selected = self.selected_host.as_deref() == Some(host.id.as_str());
         Self::row(("host", index), depth)
-            .when(selected, |d| d.bg(rgb(0xe5f0fa)))
+            .when(selected, |d| d.bg(rgb(crate::style::ACCENT_SOFT)))
             .children(
                 host.color()
                     .map(|c| div().flex_none().size_2().rounded_full().bg(rgb(c))),
@@ -322,7 +324,7 @@ fn note(text: &'static str) -> AnyElement {
     div()
         .p_2()
         .text_xs()
-        .text_color(rgb(0x6a6a6a))
+        .text_color(rgb(crate::style::MUTED))
         .child(text)
         .into_any_element()
 }

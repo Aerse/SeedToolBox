@@ -826,7 +826,10 @@ impl Terminals {
             .flex()
             .flex_none()
             .flex_wrap()
-            .bg(rgb(0xeaeaea))
+            .items_center()
+            .gap_1()
+            .p_1()
+            .bg(rgb(crate::style::CANVAS))
             .child(
                 div()
                     .id("hosts-toggle")
@@ -853,7 +856,7 @@ impl Terminals {
                             .py_1()
                             .text_sm()
                             .cursor_pointer()
-                            .text_color(rgb(0x0067c0))
+                            .text_color(rgb(crate::style::ACCENT))
                             .child(if t.show_files { "✓ 文件" } else { "文件" })
                             .on_click(cx.listener(|this, _, w, cx| this.toggle_files(w, cx)))
                     }),
@@ -870,7 +873,7 @@ impl Terminals {
                             .py_1()
                             .text_sm()
                             .cursor_pointer()
-                            .text_color(rgb(0x0067c0))
+                            .text_color(rgb(crate::style::ACCENT))
                             .child("转发")
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.show_tunnels(id.clone(), w, cx)
@@ -890,7 +893,7 @@ impl Terminals {
                     .py_1()
                     .text_sm()
                     .cursor_pointer()
-                    .text_color(rgb(0x0067c0))
+                    .text_color(rgb(crate::style::ACCENT))
                     .child("片段")
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_snippets(w, cx))),
             )
@@ -903,7 +906,7 @@ impl Terminals {
                     .py_1()
                     .text_sm()
                     .cursor_pointer()
-                    .text_color(rgb(0x0067c0))
+                    .text_color(rgb(crate::style::ACCENT))
                     .child("设置")
                     .on_click(cx.listener(|this, _, w, cx| this.edit_settings(w, cx))),
             )

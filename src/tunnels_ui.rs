@@ -143,7 +143,7 @@ impl Terminals {
                         .text_color(if running {
                             rgb(0x4ec94e)
                         } else {
-                            rgb(0x6a6a6a)
+                            rgb(crate::style::MUTED)
                         })
                         .child(state),
                 )

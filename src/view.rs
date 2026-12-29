@@ -28,7 +28,7 @@ impl Render for Ghost {
             .py_1()
             .rounded_md()
             .bg(rgb(SELECTED))
-            .text_color(rgb(0x1a1a1a))
+            .text_color(rgb(crate::style::TEXT))
             .child(self.0.clone())
     }
 }

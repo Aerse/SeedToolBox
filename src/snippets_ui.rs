@@ -205,13 +205,13 @@ impl Terminals {
             .px_2()
             .py_1()
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(0xf0f0f0)))
+            .hover(|d| d.bg(rgb(crate::style::HOVER)))
             .child(div().text_sm().truncate().child(title))
             .child(
                 div()
                     .text_xs()
                     .truncate()
-                    .text_color(rgb(0x6a6a6a))
+                    .text_color(rgb(crate::style::MUTED))
                     .child(s.command.replace('\n', " ⏎ ")),
             )
             .on_click(move |event, window, cx| {
@@ -259,7 +259,7 @@ impl Terminals {
             .text_sm()
             .truncate()
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(0xf0f0f0)))
+            .hover(|d| d.bg(rgb(crate::style::HOVER)))
             .child(command.clone())
             .on_click(move |_, window, cx| {
                 click_page.update(cx, |this, cx| {
@@ -326,7 +326,11 @@ impl Terminals {
             for (index, s) in list.into_iter().enumerate() {
                 if s.group != group {
                     group = s.group.clone();
-                    let header = div().px_2().pt_2().text_xs().text_color(rgb(0x6a6a6a));
+                    let header = div()
+                        .px_2()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(rgb(crate::style::MUTED));
                     rows.push(header.child(group.clone()).into_any_element());
                 }
                 rows.push(Self::snippet_row(&page, index, s));
@@ -339,7 +343,7 @@ impl Terminals {
                 .py_1()
                 .text_sm()
                 .cursor_pointer()
-                .when(history == value, |d| d.bg(rgb(0xe5f0fa)))
+                .when(history == value, |d| d.bg(rgb(crate::style::ACCENT_SOFT)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(side) = &mut this.side {

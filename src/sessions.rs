@@ -18,8 +18,8 @@ impl Render for DraggedSession {
             .px_2()
             .py_1()
             .text_sm()
-            .text_color(rgb(0x1a1a1a))
-            .bg(rgb(0xd1d1d1))
+            .text_color(rgb(crate::style::TEXT))
+            .bg(rgb(crate::style::BORDER))
             .child(self.1.clone())
     }
 }
@@ -349,7 +349,9 @@ impl Terminals {
             .py_1()
             .text_sm()
             .cursor_pointer()
-            .when(front, |d| d.bg(rgb(0xf3f3f3)))
+            .rounded_md()
+            .when(front, |d| d.bg(rgb(crate::style::CARD)))
+            .hover(|d| d.bg(rgb(crate::style::HOVER)))
             .children(color.map(|c| div().size_2().rounded_full().bg(rgb(c))))
             .when(has_panes, |d| {
                 let dot = if online { 0x2ecc71 } else { 0x6a6a6a };
@@ -425,7 +427,7 @@ impl Terminals {
     fn terminal_chip(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
         let (page, serial) = (cx.entity(), tab.serial);
         let border = if index == self.active {
-            rgb(0x0067c0)
+            rgb(crate::style::ACCENT)
         } else {
             rgb(0xffffff)
         };

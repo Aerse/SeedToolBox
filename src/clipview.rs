@@ -52,7 +52,7 @@ fn friendly_time(time: &str) -> String {
 }
 
 fn row(e: &Entry, number: Option<usize>, chosen: bool) -> Stateful<Div> {
-    let gray = rgb(0x6a6a6a);
+    let gray = rgb(crate::style::MUTED);
     let body = match &e.image {
         Some(name) => div()
             .flex()
@@ -83,10 +83,14 @@ fn row(e: &Entry, number: Option<usize>, chosen: bool) -> Stateful<Div> {
     };
     let mut meta = div().flex().gap_2().text_xs().text_color(gray);
     if e.pinned {
-        meta = meta.child(div().text_color(rgb(0x0067c0)).child("置顶"));
+        meta = meta.child(div().text_color(rgb(crate::style::ACCENT)).child("置顶"));
     }
     for tag in &e.tags {
-        meta = meta.child(div().text_color(rgb(0x0067c0)).child(format!("#{tag}")));
+        meta = meta.child(
+            div()
+                .text_color(rgb(crate::style::ACCENT))
+                .child(format!("#{tag}")),
+        );
     }
     if e.files.is_some() {
         meta = meta.child("文件");
@@ -110,8 +114,8 @@ fn row(e: &Entry, number: Option<usize>, chosen: bool) -> Stateful<Div> {
         .p_2()
         .rounded_md()
         .cursor_pointer()
-        .when(chosen, |d| d.bg(rgb(0xe5f0fa)))
-        .hover(|d| d.bg(rgb(0xf0f0f0)))
+        .when(chosen, |d| d.bg(rgb(crate::style::ACCENT_SOFT)))
+        .hover(|d| d.bg(rgb(crate::style::HOVER)))
         .when_some(full, |d, full| {
             d.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
         })
@@ -370,7 +374,7 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let gray = rgb(0x6a6a6a);
+        let gray = rgb(crate::style::MUTED);
         let entries = self.visible(cx);
         let history = self.history.read(cx);
         let total = history.entries.len();
@@ -784,7 +788,7 @@ impl Quick {
 
 impl Render for Quick {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let gray = rgb(0x6a6a6a);
+        let gray = rgb(crate::style::MUTED);
         let entries = self.visible(cx);
         self.index = self.index.min(entries.len().saturating_sub(1));
         let total = self.history.read(cx).entries.len();
@@ -854,10 +858,10 @@ impl Render for Quick {
             .flex_col()
             .gap_2()
             .p_2()
-            .bg(rgb(0xf3f3f3))
-            .text_color(rgb(0x1a1a1a))
+            .bg(rgb(crate::style::CANVAS))
+            .text_color(rgb(crate::style::TEXT))
             .border_1()
-            .border_color(rgb(0xd1d1d1))
+            .border_color(rgb(crate::style::BORDER))
             .child(
                 div()
                     .flex()

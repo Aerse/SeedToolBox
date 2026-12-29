@@ -242,7 +242,9 @@ impl Render for ProcessView {
                         ])
                         .id(("process", index))
                         .cursor_pointer()
-                        .when(selected == Some(key), |d| d.bg(rgb(0xe5f0fa)))
+                        .when(selected == Some(key), |d| {
+                            d.bg(rgb(crate::style::ACCENT_SOFT))
+                        })
                         .on_mouse_down(MouseButton::Left, {
                             let view = view.clone();
                             move |_, _, cx| {
@@ -350,13 +352,18 @@ impl Render for ProcessView {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x6a6a6a))
+                    .text_color(rgb(crate::style::MUTED))
                     .child("查看正在运行的进程和内存占用，结束进程或打开文件位置"),
             )
             .child(toolbar)
-            .child(row(header).text_sm().text_color(rgb(0x6a6a6a)))
+            .child(row(header).text_sm().text_color(rgb(crate::style::MUTED)))
             .child(list)
-            .child(div().text_sm().text_color(rgb(0x6a6a6a)).child(status))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(crate::style::MUTED))
+                    .child(status),
+            )
     }
 }
 

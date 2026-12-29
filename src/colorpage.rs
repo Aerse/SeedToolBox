@@ -206,7 +206,7 @@ fn swatch(color: Rgb, size: f32) -> Div {
         .size(px(size))
         .rounded_sm()
         .border_1()
-        .border_color(rgb(0xe5e5e5))
+        .border_color(rgb(crate::style::BORDER))
         .bg(paint(color))
 }
 

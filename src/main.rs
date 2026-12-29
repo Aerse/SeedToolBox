@@ -192,7 +192,7 @@ fn main() {
         // The old version's accent.
         Theme::update(cx, |theme| {
             let colors = &mut theme.colors;
-            colors.primary = rgb(0x0067c0).into();
+            colors.primary = rgb(crate::style::ACCENT).into();
             colors.primary_hover = rgb(0x1975c5).into();
             colors.primary_active = rgb(0x3183ca).into();
             colors.primary_foreground = rgb(0xffffff).into();

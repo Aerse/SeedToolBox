@@ -68,14 +68,24 @@ fn card(title: &'static str, value: String, detail: String) -> Div {
         .p_3()
         .rounded(px(8.))
         .bg(rgb(0xffffff))
-        .child(div().text_xs().text_color(rgb(0x6a6a6a)).child(title))
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(crate::style::MUTED))
+                .child(title),
+        )
         .child(
             div()
                 .text_2xl()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(value),
         )
-        .child(div().text_xs().text_color(rgb(0x6a6a6a)).child(detail))
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(crate::style::MUTED))
+                .child(detail),
+        )
 }
 
 impl Render for MonitorView {
@@ -137,7 +147,7 @@ impl Render for MonitorView {
             .gap_3()
             .child(
                 div()
-                    .text_color(rgb(0x6a6a6a))
+                    .text_color(rgb(crate::style::MUTED))
                     .child("在桌面上显示一条总在最前的悬浮条：CPU、内存、显卡占用和网速；可拖动，右键有选项"),
             )
             .child(cards)
@@ -158,7 +168,7 @@ impl Render for MonitorView {
                 |s, v| s.click_through = v,
                 cx,
             ))
-            .child(div().text_xs().text_color(rgb(0x6a6a6a)).child(
+            .child(div().text_xs().text_color(rgb(crate::style::MUTED)).child(
                 "托盘菜单「系统工具」里也能开关悬浮条和鼠标穿透；还可以在设置页给「显示/隐藏系统监控」设快捷键",
             ))
     }

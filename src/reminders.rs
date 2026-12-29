@@ -281,7 +281,7 @@ impl Reminders {
                         div().flex_1().min_w_0().child(item.text.clone()).child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(0x6a6a6a))
+                                .text_color(rgb(crate::style::MUTED))
                                 .child(parser::due_text(time, item.repeat(), at)),
                         ),
                     )
@@ -314,7 +314,7 @@ impl Render for Reminders {
             },
         };
         let list = self.list(cx);
-        let gray = rgb(0x6a6a6a);
+        let gray = rgb(crate::style::MUTED);
         div()
             .size_full()
             .flex()
@@ -391,12 +391,12 @@ impl Render for Popup {
             .p_3()
             .bg(rgb(0xffffff))
             .border_1()
-            .border_color(rgb(0xe5e5e5))
-            .text_color(rgb(0x1a1a1a))
+            .border_color(rgb(crate::style::BORDER))
+            .text_color(rgb(crate::style::TEXT))
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x6a6a6a))
+                    .text_color(rgb(crate::style::MUTED))
                     .window_control_area(WindowControlArea::Drag)
                     .child(self.title.clone()),
             )

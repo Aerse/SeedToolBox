@@ -38,11 +38,12 @@ pub fn hotkey_text(key: &str, modifiers: &Modifiers) -> Option<String> {
 }
 
 fn section(title: &'static str) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(div().text_sm().text_color(rgb(0x6a6a6a)).child(title))
+    div().flex().flex_col().gap_2().child(
+        div()
+            .text_sm()
+            .text_color(rgb(crate::style::MUTED))
+            .child(title),
+    )
 }
 
 /// Hotkey slots from here on are the screen commands.
@@ -268,7 +269,7 @@ impl Shell {
                 .id("more-hotkeys")
                 .text_sm()
                 .cursor_pointer()
-                .text_color(rgb(0x0067c0))
+                .text_color(rgb(crate::style::ACCENT))
                 .child(if more { "收起" } else { "更多快捷键…" })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.more_hotkeys = !this.more_hotkeys;

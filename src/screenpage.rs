@@ -45,9 +45,9 @@ impl Render for ScreenPage {
                 .justify_between()
                 .rounded_lg()
                 .border_1()
-                .border_color(rgb(0xd1d1d1))
+                .border_color(rgb(crate::style::BORDER))
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(0xf0f0f0)))
+                .hover(|d| d.bg(rgb(crate::style::HOVER)))
                 .child(
                     div()
                         .flex()
@@ -56,7 +56,7 @@ impl Render for ScreenPage {
                             div()
                                 .font_family("Segoe Fluent Icons")
                                 .text_xl()
-                                .text_color(rgb(0x0067c0))
+                                .text_color(rgb(crate::style::ACCENT))
                                 .child(glyph),
                         )
                         .child(div().text_xs().text_color(rgb(0x808080)).child(hotkey)),

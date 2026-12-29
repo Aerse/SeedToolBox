@@ -188,3 +188,46 @@ mod tests {
         assert_eq!(s.height(), 72);
     }
 }
+
+#[cfg(test)]
+mod device_tests {
+    use super::{Added, Stitcher};
+    use crate::screen::{self, Area};
+
+    /// Needs bench/lines.ps1 running: scrolls its text box and stitches what is on screen.
+    #[test]
+    #[ignore]
+    fn stitches_a_scrolling_window() {
+        use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let out = std::env::var("STB_SHOT").expect("STB_SHOT");
+        unsafe {
+            let form = FindWindowW(None, windows::core::w!("stb-scroll-test")).expect("window");
+            let text = FindWindowExW(Some(form), None, None, None).expect("text box");
+            let mut rect = RECT::default();
+            GetClientRect(text, &mut rect).expect("rect");
+            let mut origin = POINT::default();
+            let _ = ClientToScreen(text, &mut origin);
+            // Leave the scroll bar and the border out of the region.
+            let area = Area {
+                x: origin.x + 2,
+                y: origin.y + 2,
+                w: rect.right - 24,
+                h: rect.bottom - 4,
+            };
+            let mut stitcher = Stitcher::new(area.w as usize, area.h as usize, 1.0);
+            for _ in 0..16 {
+                let shot = screen::capture(area).expect("capture");
+                let added = stitcher.add(&shot.pixels);
+                assert!(added != Added::NoMatch, "lost the overlap");
+                // EM_LINESCROLL
+                SendMessageW(text, 0xB6, Some(WPARAM(0)), Some(LPARAM(4)));
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            println!("height {} from frames of {}", stitcher.height(), area.h);
+            assert!(stitcher.height() > area.h as usize * 2);
+            stitcher.finish().expect("image").save(out).expect("save");
+        }
+    }
+}

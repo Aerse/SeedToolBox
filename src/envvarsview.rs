@@ -276,7 +276,7 @@ impl EnvVarsView {
                     by_value as usize,
                 ))
                 .cursor_pointer()
-                .text_color(rgb(0x6a6a6a))
+                .text_color(rgb(crate::style::MUTED))
                 .child(format!("{label}{mark}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sort = Some((by_value, this.sort == Some((by_value, false))));
@@ -307,7 +307,7 @@ impl EnvVarsView {
                     .px_2()
                     .py_1()
                     .cursor_pointer()
-                    .when(selected, |d| d.bg(rgb(0xe5f0fa)))
+                    .when(selected, |d| d.bg(rgb(crate::style::ACCENT_SOFT)))
                     .child(
                         div()
                             .w(px(180.))
@@ -448,7 +448,7 @@ impl Render for EnvVarsView {
             .flex_col()
             .gap_2()
             .child(div().text_lg().child("环境变量"))
-            .child(div().text_sm().text_color(rgb(0x6a6a6a)).child(
+            .child(div().text_sm().text_color(rgb(crate::style::MUTED)).child(
                 "编辑用户和系统环境变量；系统变量需要管理员权限，每次保存前会备份到 Data\\env-backup",
             ))
             .child(toolbar)
@@ -471,7 +471,7 @@ impl Render for EnvVarsView {
                     )
                     .child(editor),
             )
-            .child(div().text_sm().text_color(rgb(0x6a6a6a)).child(status))
+            .child(div().text_sm().text_color(rgb(crate::style::MUTED)).child(status))
     }
 }
 

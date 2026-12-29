@@ -36,7 +36,7 @@ impl Render for Dragged {
             .px_2()
             .text_sm()
             .bg(rgb(0xcce4f7))
-            .text_color(rgb(0x1a1a1a))
+            .text_color(rgb(crate::style::TEXT))
             .child(text)
     }
 }

@@ -45,7 +45,7 @@ impl RegexView {
                                 .font_family("Consolas")
                                 .child(pattern),
                         )
-                        .child(div().text_color(rgb(0x6a6a6a)).child(*description))
+                        .child(div().text_color(rgb(crate::style::MUTED)).child(*description))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.insert(pattern, window, cx)
                         })),

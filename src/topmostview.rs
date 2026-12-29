@@ -99,7 +99,7 @@ impl Render for TopmostView {
             div()
                 .id(("window-head", column))
                 .cursor_pointer()
-                .text_color(rgb(0x6a6a6a))
+                .text_color(rgb(crate::style::MUTED))
                 .child(format!("{label}{mark}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sort = Some((column, this.sort == Some((column, false))));
@@ -131,7 +131,9 @@ impl Render for TopmostView {
                     .px_2()
                     .py_1()
                     .cursor_pointer()
-                    .when(Some(handle) == self.selected, |d| d.bg(rgb(0xe5f0fa)))
+                    .when(Some(handle) == self.selected, |d| {
+                        d.bg(rgb(crate::style::ACCENT_SOFT))
+                    })
                     .child(
                         div()
                             .w(px(70.))
@@ -197,7 +199,12 @@ impl Render for TopmostView {
                     .text_sm()
                     .children(rows),
             )
-            .child(div().text_sm().text_color(rgb(0x6a6a6a)).child(status))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(crate::style::MUTED))
+                    .child(status),
+            )
     }
 }
 

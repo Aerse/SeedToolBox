@@ -818,7 +818,7 @@ impl FilePanel {
         let selected = self.selected.as_deref() == Some(entry.name.as_str());
         div()
             .id(("file", index))
-            .when(selected, |d| d.bg(rgb(0xe5f0fa)))
+            .when(selected, |d| d.bg(rgb(crate::style::ACCENT_SOFT)))
             .flex()
             .justify_between()
             .gap_2()
@@ -827,7 +827,7 @@ impl FilePanel {
             .px_2()
             .text_sm()
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(0xf0f0f0)))
+            .hover(|d| d.bg(rgb(crate::style::HOVER)))
             .child(div().flex_1().min_w(px(90.)).truncate().child(label))
             .child(
                 div()
@@ -836,7 +836,7 @@ impl FilePanel {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .gap_2()
-                    .text_color(rgb(0x6a6a6a))
+                    .text_color(rgb(crate::style::MUTED))
                     .child(size)
                     .child(time_text(entry.modified)),
             )
@@ -1044,7 +1044,7 @@ impl Render for FilePanel {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0xf3f3f3))
+            .bg(rgb(crate::style::CANVAS))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.upload(paths.paths().to_vec(), window, cx);
             }))
@@ -1054,7 +1054,7 @@ impl Render for FilePanel {
                     .px_2()
                     .text_sm()
                     .truncate()
-                    .text_color(rgb(0x6a6a6a))
+                    .text_color(rgb(crate::style::MUTED))
                     .child(format!("{}  ·  {count}", self.path)),
             )
             .child(list.flex_1().min_h_0())
@@ -1069,7 +1069,7 @@ impl Render for FilePanel {
                     .px_2()
                     .py_1()
                     .text_sm()
-                    .bg(rgb(0xe5e5e5))
+                    .bg(rgb(crate::style::BORDER))
                     .child(div().flex_1().min_w_0().child(s))
                     .children(folder.map(|path| {
                         Button::new("open-folder")

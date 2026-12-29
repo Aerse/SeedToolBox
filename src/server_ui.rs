@@ -146,7 +146,7 @@ fn caption(text: impl Into<SharedString>) -> Div {
     div()
         .px_2()
         .text_xs()
-        .text_color(rgb(0x6a6a6a))
+        .text_color(rgb(crate::style::MUTED))
         .child(text.into())
 }
 
@@ -178,7 +178,7 @@ fn chart(name: &str, values: &VecDeque<f64>, color: u32, percent: bool, detail: 
         .mx_2()
         .mt_1()
         .p_1()
-        .bg(rgb(0xf3f3f3))
+        .bg(rgb(crate::style::CANVAS))
         .child(div().text_xs().child(format!("{name}  {latest}  {detail}")))
         .child(div().h(px(36.)).flex().items_end().children(bars))
 }
@@ -189,7 +189,7 @@ fn row(id: (&'static str, usize)) -> Stateful<Div> {
         .px_2()
         .py_1()
         .text_sm()
-        .hover(|d| d.bg(rgb(0xf0f0f0)))
+        .hover(|d| d.bg(rgb(crate::style::HOVER)))
 }
 
 impl Terminals {
@@ -201,7 +201,7 @@ impl Terminals {
                 .py_1()
                 .text_sm()
                 .cursor_pointer()
-                .text_color(rgb(0x0067c0))
+                .text_color(rgb(crate::style::ACCENT))
                 .child(label)
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if this.server.as_ref().is_some_and(|s| s.docker == docker) {
@@ -661,7 +661,7 @@ impl Terminals {
             div()
                 .text_xs()
                 .truncate()
-                .text_color(rgb(0x6a6a6a))
+                .text_color(rgb(crate::style::MUTED))
                 .child(text)
         };
         if server.show_images {
@@ -743,7 +743,9 @@ impl Terminals {
                     .py_1()
                     .text_sm()
                     .cursor_pointer()
-                    .when(server.show_images == images, |d| d.bg(rgb(0xe5f0fa)))
+                    .when(server.show_images == images, |d| {
+                        d.bg(rgb(crate::style::ACCENT_SOFT))
+                    })
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(server) = &mut this.server {

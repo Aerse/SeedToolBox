@@ -276,7 +276,7 @@ impl SoundView {
                     .px_3()
                     .py_2()
                     .border_1()
-                    .border_color(rgb(0xe5e5e5))
+                    .border_color(rgb(crate::style::BORDER))
                     .rounded_md()
                     .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
                     .when(is_default, |card| {
@@ -298,7 +298,12 @@ impl SoundView {
             .gap_1()
             .child(div().font_weight(FontWeight::SEMIBOLD).child(caption))
             .when(rows.is_empty(), |d| {
-                d.child(div().text_sm().text_color(rgb(0x6a6a6a)).child(empty))
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(crate::style::MUTED))
+                        .child(empty),
+                )
             })
             .children(cards)
     }
@@ -325,7 +330,7 @@ impl Render for SoundView {
                     cx,
                 ))
                 .child(self.section(3, "屏幕亮度", screens, cx))
-                .child(div().text_xs().text_color(rgb(0x6a6a6a)).child(
+                .child(div().text_xs().text_color(rgb(crate::style::MUTED)).child(
                     "可以在设置页给「切换到下一个输出设备」「麦克风静音」「亮度 +/-」设快捷键",
                 ));
         div()
@@ -336,7 +341,7 @@ impl Render for SoundView {
             .p_3()
             .child(div().text_lg().child("声音与亮度"))
             .child(
-                div().text_sm().text_color(rgb(0x6a6a6a)).child(
+                div().text_sm().text_color(rgb(crate::style::MUTED)).child(
                     "切换耳机和音箱、调每个程序的音量、调显示器亮度；外接显示器需要支持 DDC/CI",
                 ),
             )

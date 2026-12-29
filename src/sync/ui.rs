@@ -119,7 +119,7 @@ pub fn view(syncer: &Entity<Syncer>, cx: &App) -> Div {
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_sm().text_color(rgb(0x6a6a6a)).child("同步"))
+        .child(div().text_sm().text_color(rgb(crate::style::MUTED)).child("同步"))
         .child(check(syncer, "sync-on", "通过 WebDAV 在多台电脑间同步（坚果云、Nextcloud、群晖等）", s.enabled, |s, v| s.enabled = v))
         .child(div().text_xs().child(account_text))
         .child(div().flex().gap_2().child(

@@ -183,7 +183,9 @@ impl Render for StartupView {
                 ])
                 .id(("startup", index))
                 .cursor_pointer()
-                .when(self.selected == Some(index), |d| d.bg(rgb(0xe5f0fa)))
+                .when(self.selected == Some(index), |d| {
+                    d.bg(rgb(crate::style::ACCENT_SOFT))
+                })
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     this.selected = Some(index);
                     if event.click_count() == 2 {
@@ -253,11 +255,11 @@ impl Render for StartupView {
             .flex_col()
             .gap_2()
             .child(div().text_lg().child("启动项"))
-            .child(div().text_sm().text_color(rgb(0x6a6a6a)).child(
+            .child(div().text_sm().text_color(rgb(crate::style::MUTED)).child(
                 "开机自动运行的程序（注册表 Run 键和启动文件夹）；禁用时移到备份位置，可随时恢复",
             ))
             .child(toolbar)
-            .child(row(header).text_sm().text_color(rgb(0x6a6a6a)))
+            .child(row(header).text_sm().text_color(rgb(crate::style::MUTED)))
             .child(
                 div()
                     .id("startup-list")
@@ -269,6 +271,11 @@ impl Render for StartupView {
                     .text_sm()
                     .children(rows),
             )
-            .child(div().text_sm().text_color(rgb(0x6a6a6a)).child(status))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(crate::style::MUTED))
+                    .child(status),
+            )
     }
 }

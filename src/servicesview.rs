@@ -58,7 +58,7 @@ fn output(
     .min_h_0()
     .p_2()
     .border_1()
-    .border_color(rgb(0xd1d1d1))
+    .border_color(rgb(crate::style::BORDER))
     .font_family("Consolas")
     .text_sm()
 }
@@ -381,7 +381,9 @@ impl Render for ServicesView {
                     .px_3()
                     .py_1()
                     .cursor_pointer()
-                    .when(self.docker_tab == docker, |d| d.bg(rgb(0xe5f0fa)))
+                    .when(self.docker_tab == docker, |d| {
+                        d.bg(rgb(crate::style::ACCENT_SOFT))
+                    })
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.docker_tab = docker;
@@ -405,7 +407,7 @@ impl Render for ServicesView {
             .gap_2()
             .p_4()
             .child(div().text_lg().child("本地服务"))
-            .child(div().text_sm().text_color(rgb(0x6a6a6a)).child(
+            .child(div().text_sm().text_color(rgb(crate::style::MUTED)).child(
                 "把常用的开发服务（npm run dev、python、dotnet run…）存起来一键启停、看输出；也能管理 Docker 容器",
             ))
             .child(div().flex().gap_1().children(tabs))
@@ -465,7 +467,9 @@ impl ServicesView {
             )
             .id(("service", id as usize))
             .cursor_pointer()
-            .when(self.selected == id, |d| d.bg(rgb(0xe5f0fa)))
+            .when(self.selected == id, |d| {
+                d.bg(rgb(crate::style::ACCENT_SOFT))
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.selected = id;
                 if event.click_count() == 2 {
@@ -527,11 +531,16 @@ impl ServicesView {
             .flex_col()
             .gap_2()
             .child(toolbar)
-            .child(header.text_sm().text_color(rgb(0x6a6a6a)))
+            .child(header.text_sm().text_color(rgb(crate::style::MUTED)))
             .child(list)
             .child(tools)
             .child(output("service-output", lines, &self.scroll))
-            .child(div().text_sm().text_color(rgb(0x6a6a6a)).child(status))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(crate::style::MUTED))
+                    .child(status),
+            )
             .into_any_element()
     }
 }

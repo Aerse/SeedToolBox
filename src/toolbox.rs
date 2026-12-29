@@ -363,7 +363,7 @@ impl Toolbox {
                         .px_2()
                         .pt_2()
                         .text_xs()
-                        .text_color(rgb(0x6a6a6a))
+                        .text_color(rgb(crate::style::MUTED))
                         .child(group),
                 );
             }
@@ -378,8 +378,10 @@ impl Toolbox {
                         .rounded_md()
                         .text_sm()
                         .cursor_pointer()
-                        .when(index == self.current, |d| d.bg(rgb(0xe5f0fa)))
-                        .hover(|d| d.bg(rgb(0xf0f0f0)))
+                        .when(index == self.current, |d| {
+                            d.bg(rgb(crate::style::ACCENT_SOFT))
+                        })
+                        .hover(|d| d.bg(rgb(crate::style::HOVER)))
                         .flex()
                         .items_center()
                         .gap_2()

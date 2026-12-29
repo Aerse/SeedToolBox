@@ -165,7 +165,7 @@ impl HistoryPage {
             .gap_1p5()
             .p_2()
             .border_1()
-            .border_color(rgb(0xe5e5e5))
+            .border_color(rgb(crate::style::BORDER))
             .rounded_md()
             .child(picture.on_click(move |e: &ClickEvent, _, _| {
                 if e.click_count() == 2 {

@@ -90,7 +90,7 @@ impl Render for KeepAwakeView {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x6a6a6a))
+                    .text_color(rgb(crate::style::MUTED))
                     .child("阻止电脑自动睡眠，适合下载、编译、演示等场景；托盘菜单也可以一键开关"),
             )
             .child(

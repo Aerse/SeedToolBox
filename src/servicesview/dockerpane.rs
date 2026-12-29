@@ -155,7 +155,7 @@ impl ServicesView {
             .id(("container", index))
             .cursor_pointer()
             .when(self.container.as_ref() == Some(&c.id), |d| {
-                d.bg(rgb(0xe5f0fa))
+                d.bg(rgb(crate::style::ACCENT_SOFT))
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.container = Some(id.clone());
@@ -188,7 +188,7 @@ impl ServicesView {
             .flex_col()
             .gap_2()
             .child(toolbar)
-            .child(header.text_sm().text_color(rgb(0x6a6a6a)))
+            .child(header.text_sm().text_color(rgb(crate::style::MUTED)))
             .child(list)
             .child(tools)
             .child(output(
@@ -199,7 +199,7 @@ impl ServicesView {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x6a6a6a))
+                    .text_color(rgb(crate::style::MUTED))
                     .child(self.message.clone().unwrap_or_default()),
             )
             .into_any_element()
