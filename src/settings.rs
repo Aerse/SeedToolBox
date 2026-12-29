@@ -1,0 +1,405 @@
+//! Settings page: autostart, size lock, main hotkey, data and about.
+
+use gpui_kit::component::button::Button;
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::shell::Shell;
+use crate::{backup, dialogs, store, win};
+
+/// "Ctrl+Alt+N" from a key press; None while only modifiers are down.
+pub fn hotkey_text(key: &str, modifiers: &Modifiers) -> Option<String> {
+    if ["control", "alt", "shift", "platform", "function", "win"].contains(&key) {
+        return None;
+    }
+    let function_key = key.len() > 1 && key.starts_with('f');
+    // A plain letter would swallow normal typing everywhere.
+    if !function_key
+        && !(modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform)
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for (on, name) in [
+        (modifiers.control, "Ctrl"),
+        (modifiers.alt, "Alt"),
+        (modifiers.shift, "Shift"),
+        (modifiers.platform, "Win"),
+    ] {
+        if on {
+            parts.push(name.to_string());
+        }
+    }
+    let mut chars = key.chars();
+    let first = chars.next()?.to_uppercase();
+    parts.push(format!("{first}{}", chars.as_str()));
+    Some(parts.join("+"))
+}
+
+fn section(title: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(div().text_sm().text_color(rgb(0x6a6a6a)).child(title))
+}
+
+/// Hotkey slots from here on are the screen commands.
+const SCREEN_SLOTS: usize = 4 + crate::modules::HOTKEYS.len();
+
+impl Shell {
+    /// One recordable hotkey: 0 main window, 1 new note, 2 notes page, 3 clipboard list.
+    fn hotkey_field(
+        &mut self,
+        slot: usize,
+        label: &'static str,
+        value: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let capturing = self.capturing == Some(slot);
+        let shortcut = if capturing {
+            "按下组合键…（Esc 取消）".to_string()
+        } else if value.is_empty() {
+            "未设置".to_string()
+        } else {
+            value
+        };
+        let id = |name: &str| SharedString::from(format!("{name}{slot}"));
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().w(px(110.)).flex_none().text_sm().child(label))
+            .child(
+                div()
+                    .id(id("capture"))
+                    .when(capturing, |field| field.track_focus(&self.capture))
+                    .flex_1()
+                    .px_2()
+                    .py_1()
+                    .border_1()
+                    .border_color(rgb(if capturing { 0x3b82f6 } else { 0xd1d1d1 }))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .child(shortcut)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.capturing = Some(slot);
+                        window.focus(&this.capture, cx);
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                        if this.capturing != Some(slot) {
+                            return;
+                        }
+                        let key = event.keystroke.key.as_str();
+                        if key == "escape" {
+                            this.capturing = None;
+                        } else if let Some(text) = hotkey_text(key, &event.keystroke.modifiers) {
+                            this.capturing = None;
+                            this.set_hotkey_slot(slot, text, cx);
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    })),
+            )
+            .child(Button::new(id("clear")).label("清除").on_click(
+                cx.listener(move |this, _, _, cx| this.set_hotkey_slot(slot, String::new(), cx)),
+            ))
+            .into_any_element()
+    }
+
+    /// The id `crate::hotkeys` knows this row by.
+    fn hotkey_id(slot: usize) -> &'static str {
+        match slot {
+            0 => "main",
+            1 => "note",
+            2 => "notepage",
+            3 => "clipboard",
+            s if s >= SCREEN_SLOTS => crate::screen::COMMANDS[s - SCREEN_SLOTS].0,
+            s => crate::modules::HOTKEYS[s - 4].0,
+        }
+    }
+
+    fn set_hotkey_slot(&mut self, slot: usize, text: String, cx: &mut Context<Self>) {
+        self.change_hotkey_slot(slot, text, cx);
+        self.tray.relabel();
+    }
+
+    fn change_hotkey_slot(&mut self, slot: usize, text: String, cx: &mut Context<Self>) {
+        if let Some(owner) = crate::hotkeys::owner(Self::hotkey_id(slot), &text) {
+            self.status = crate::hotkeys::message(&text, &owner);
+            crate::toast::show(&self.status, cx);
+            cx.notify();
+            return;
+        }
+        if slot == 0 {
+            self.apply_hotkey(text, cx);
+            return;
+        }
+        if slot >= SCREEN_SLOTS {
+            let id = crate::screen::COMMANDS[slot - SCREEN_SLOTS].0;
+            let mut settings = crate::screen::settings();
+            let old = settings.hotkey_mut(id).cloned().unwrap_or_default();
+            self.status = if self.tray.set_module_hotkey(id, &text) {
+                crate::screen::update(|s| {
+                    if let Some(slot) = s.hotkey_mut(id) {
+                        *slot = text;
+                    }
+                })
+                .err()
+                .map_or_else(|| "快捷键已更新".into(), |e| e.to_string())
+            } else {
+                self.tray.set_module_hotkey(id, &old);
+                format!("{text} 无法注册（已被占用或写法不对），未更改")
+            };
+            cx.notify();
+            return;
+        }
+        if slot >= 4 {
+            let (id, _) = crate::modules::HOTKEYS[slot - 4];
+            let mut map = crate::modules::hotkeys();
+            let old = map.get(id).cloned().unwrap_or_default();
+            self.status = if self.tray.set_module_hotkey(id, &text) {
+                map.insert(id.into(), text);
+                crate::modules::save_hotkeys(&map)
+                    .err()
+                    .unwrap_or_else(|| "快捷键已更新".into())
+            } else {
+                self.tray.set_module_hotkey(id, &old);
+                format!("{text} 无法注册（已被占用或写法不对），未更改")
+            };
+            cx.notify();
+            return;
+        }
+        if slot == 3 {
+            let old = self.clipboard.read(cx).settings.hotkey.clone();
+            self.status = if self.tray.set_clipboard_hotkey(&text) {
+                self.clipboard.update(cx, |history, cx| {
+                    history.settings.hotkey = text;
+                    history.save_settings(cx);
+                });
+                "快捷键已更新".into()
+            } else {
+                self.tray.set_clipboard_hotkey(&old);
+                format!("{text} 无法注册（已被占用或写法不对），未更改")
+            };
+            cx.notify();
+            return;
+        }
+        let mut texts = self.notes.read(cx).hotkeys();
+        texts[slot - 1] = text.clone();
+        let failed = self.tray.set_note_hotkeys(&texts);
+        self.status = if !text.is_empty() && failed.contains(&text) {
+            // Put the old pair back.
+            let old = self.notes.read(cx).hotkeys();
+            self.tray.set_note_hotkeys(&old);
+            format!("{text} 无法注册（已被占用或写法不对），未更改")
+        } else {
+            self.notes
+                .update(cx, |notes, cx| notes.set_hotkeys(texts, cx));
+            "快捷键已更新".into()
+        };
+        cx.notify();
+    }
+
+    pub fn settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let launcher = self.launcher.read(cx);
+        let (hotkey, locked) = (launcher.data.hotkey.clone(), launcher.data.size_locked());
+        let clipboard = self.clipboard.read(cx).settings.hotkey.clone();
+        let general = section("常规")
+            .child(
+                Checkbox::new("autostart")
+                    .label("开机自动启动（在后台运行）")
+                    .checked(win::autostart_enabled())
+                    .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                        if let Err(error) = win::set_autostart(*checked) {
+                            win::error_box(&format!(
+                                "开机启动设置失败：{error}\n如果装了安全软件，请把本程序加入信任后再试。"
+                            ));
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Checkbox::new("lock")
+                    .label("锁定窗口尺寸")
+                    .checked(locked)
+                    .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                        win::set_resizable(window, !*checked);
+                        this.launcher.update(cx, |launcher, _| {
+                            launcher.data.set_window("SizeLocked", (*checked).into());
+                            launcher.save();
+                        });
+                        cx.notify();
+                    })),
+            );
+        let [new_note, notes_page] = self.notes.read(cx).hotkeys();
+        // As in the old version, five show and the rest open on demand.
+        let more = self.more_hotkeys;
+        let mut screen = crate::screen::settings();
+        let commands = &crate::screen::COMMANDS[..crate::screen::HOTKEYS];
+        let mut shot = |this: &mut Self, id: &str, cx: &mut Context<Self>| {
+            let at = commands.iter().position(|c| c.0 == id)?;
+            let value = screen.hotkey_mut(id).cloned().unwrap_or_default();
+            Some(this.hotkey_field(SCREEN_SLOTS + at, commands[at].1, value, cx))
+        };
+        const COMMON: [&str; 2] = ["screenshot", "record"];
+        let mut keys = section("快捷键").child(self.hotkey_field(0, "呼出主窗口", hotkey, cx));
+        for id in COMMON {
+            keys = keys.children(shot(self, id, cx));
+        }
+        keys = keys
+            .child(self.hotkey_field(3, "剪贴板快速粘贴", clipboard, cx))
+            .child(self.hotkey_field(1, "新建便签", new_note, cx));
+        if more {
+            keys = keys.child(self.hotkey_field(2, "打开快速笔记", notes_page, cx));
+            let recorded = crate::modules::hotkeys();
+            for (at, (id, label)) in crate::modules::HOTKEYS.into_iter().enumerate() {
+                let value = recorded.get(id).cloned().unwrap_or_default();
+                keys = keys.child(self.hotkey_field(4 + at, label, value, cx));
+            }
+            for (id, _) in commands.iter().filter(|c| !COMMON.contains(&c.0)) {
+                keys = keys.children(shot(self, id, cx));
+            }
+        }
+        keys = keys.child(
+            div()
+                .id("more-hotkeys")
+                .text_sm()
+                .cursor_pointer()
+                .text_color(rgb(0x0067c0))
+                .child(if more { "收起" } else { "更多快捷键…" })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.more_hotkeys = !this.more_hotkeys;
+                    cx.notify();
+                })),
+        );
+        let data =
+            section("数据")
+                .child(
+                    div()
+                        .text_xs()
+                        .child("启动项和设置保存在程序目录的 Data 文件夹，每天自动备份一次"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("backup")
+                                .label("备份数据…")
+                                .on_click(cx.listener(|this, _, _, cx| this.choose_backup(cx))),
+                        )
+                        .child(Button::new("restore").label("恢复数据…").on_click(
+                            cx.listener(|_, _, window, cx| Self::choose_restore(window, cx)),
+                        ))
+                        .child(
+                            Button::new("data")
+                                .label("打开数据文件夹")
+                                .on_click(|_, _, _| {
+                                    let _ = std::fs::create_dir_all(store::data_dir());
+                                    let dir = store::data_dir().display().to_string();
+                                    drop(win::start(&dir, "", "", false));
+                                }),
+                        )
+                        .child(
+                            Button::new("exe")
+                                .label("打开程序位置")
+                                .on_click(|_, _, _| {
+                                    if let Ok(exe) = std::env::current_exe() {
+                                        drop(crate::win::reveal(&exe));
+                                    }
+                                }),
+                        ),
+                );
+        let about = section("关于").child(div().text_xs().child(format!(
+            "SeedToolBox RS {}　github.com/Aerse/SeedToolBox",
+            env!("CARGO_PKG_VERSION")
+        )));
+        div()
+            .id("settings")
+            .size_full()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(general)
+            .child(keys)
+            .child(self.screens.clone())
+            .child(crate::sync::ui::view(&self.sync, cx))
+            .child(div().text_sm().child(self.status.clone()))
+            .child(data)
+            .child(about)
+            .into_any_element()
+    }
+
+    fn choose_backup(&mut self, cx: &mut Context<Self>) {
+        let name = format!("SeedToolBox备份_{}.zip", backup::stamp());
+        let chosen = cx.prompt_for_new_path(&store::data_dir().join("Backups"), Some(&name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let status = match backup::create(&path) {
+                Ok(()) => format!("已备份到 {}", path.display()),
+                Err(error) => format!("备份失败：{error}"),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.status = status;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn choose_restore(window: &mut Window, cx: &mut Context<Self>) {
+        let folder = store::data_dir().join("Backups");
+        let chosen = win::pick_paths(window, false, false, folder, &[("备份文件", "*.zip")]);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(paths) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |_, window, cx| {
+                let view = cx.entity();
+                let text = "恢复后当前的启动项和设置会被备份中的内容替换，程序将自动重启。\
+                            当前数据会先另存一份到 Data\\Backups。是否继续？";
+                dialogs::confirm(text.into(), window, cx, move |_, cx| {
+                    view.update(cx, |this, cx| match backup::stage_restore(&path) {
+                        Ok(()) => win::restart(cx),
+                        Err(error) => {
+                            this.status = format!("恢复失败：{error}");
+                            cx.notify();
+                        }
+                    });
+                });
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::Modifiers;
+
+    #[test]
+    fn formats_captured_keys() {
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        assert_eq!(super::hotkey_text("q", &ctrl).as_deref(), Some("Ctrl+Q"));
+        assert_eq!(
+            super::hotkey_text("f2", &Modifiers::default()).as_deref(),
+            Some("F2")
+        );
+        assert_eq!(super::hotkey_text("q", &Modifiers::default()), None);
+        assert_eq!(super::hotkey_text("control", &ctrl), None);
+    }
+}
