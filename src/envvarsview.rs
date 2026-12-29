@@ -18,12 +18,42 @@ pub struct EnvVarsView {
     system_scope: bool,
     original: Option<String>,
     as_list: bool,
+    /// The stored value of a secret that has not been revealed; the text box is
+    /// empty meanwhile.
+    hidden: Option<String>,
     /// (by value rather than name, backwards); unsorted keeps the order read.
     sort: Option<(bool, bool)>,
     expand: bool,
     busy: bool,
     message: Option<String>,
     _subscription: Subscription,
+}
+
+const MASK: &str = "••••••••";
+
+/// Whether a variable's value should stay off the screen until asked for.
+fn secret(name: &str, value: &str) -> bool {
+    let name = name.to_uppercase();
+    let named = [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "_PWD",
+        "CREDENTIAL",
+        "CONNECTION",
+    ]
+    .iter()
+    .any(|word| name.contains(word));
+    // scheme://user:password@host
+    let in_url = value.split_once("://").is_some_and(|(_, rest)| {
+        let authority = rest.split('/').next().unwrap_or_default();
+        authority
+            .rsplit_once('@')
+            .is_some_and(|(user, _)| user.contains(':'))
+    });
+    named || in_url
 }
 
 fn scope_name(system: bool) -> &'static str {
@@ -49,6 +79,7 @@ impl EnvVarsView {
             system_scope: false,
             original: None,
             as_list: false,
+            hidden: None,
             sort: None,
             expand: false,
             busy: false,
@@ -91,7 +122,10 @@ impl EnvVarsView {
         self.as_list = var.as_ref().is_some_and(envvars::looks_like_list);
         self.expand = var.as_ref().is_some_and(|v| v.expand);
         let (name, mut value) = var.map(|v| (v.name, v.value)).unwrap_or_default();
-        if self.as_list {
+        self.hidden = secret(&name, &value).then(|| value.clone());
+        if self.hidden.is_some() {
+            value.clear();
+        } else if self.as_list {
             value = envvars::to_lines(&value);
         }
         self.name.update(cx, |i, cx| i.set_value(name, window, cx));
@@ -103,6 +137,9 @@ impl EnvVarsView {
 
     /// The editor's value as it would be stored.
     fn edited(&self, cx: &App) -> String {
+        if let Some(value) = &self.hidden {
+            return value.clone();
+        }
         let text = self.value.read(cx).value().to_string();
         if self.as_list {
             envvars::from_lines(&text)
@@ -112,6 +149,10 @@ impl EnvVarsView {
     }
 
     fn set_list(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hidden.is_some() {
+            self.as_list = on;
+            return cx.notify();
+        }
         let value = self.edited(cx);
         self.as_list = on;
         let text = if on { envvars::to_lines(&value) } else { value };
@@ -119,7 +160,20 @@ impl EnvVarsView {
         cx.notify();
     }
 
-    fn check(&mut self, cx: &mut Context<Self>) {
+    fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut text) = self.hidden.take() else {
+            return;
+        };
+        if self.as_list {
+            text = envvars::to_lines(&text);
+        }
+        self.value.update(cx, |i, cx| i.set_value(text, window, cx));
+        cx.notify();
+    }
+
+    fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The report quotes parts of the value.
+        self.reveal(window, cx);
         let value = self.edited(cx);
         let report = envvars::check_paths(&value).unwrap_or_else(|problems| problems);
         self.say(report, cx);
@@ -296,7 +350,9 @@ impl EnvVarsView {
                 let selected =
                     self.system_scope == system && self.original.as_ref() == Some(&v.name);
                 let mut preview: String = v.value.chars().take(200).collect();
-                if preview.len() < v.value.len() {
+                if secret(&v.name, &v.value) {
+                    preview = MASK.into();
+                } else if preview.len() < v.value.len() {
                     preview.push('…');
                 }
                 div()
@@ -410,7 +466,7 @@ impl Render for EnvVarsView {
             .child(
                 Button::new("check")
                     .label("检查路径")
-                    .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
+                    .on_click(cx.listener(|this, _, w, cx| this.check(w, cx))),
             );
         let editor = div()
             .w(px(380.))
@@ -435,12 +491,16 @@ impl Render for EnvVarsView {
                     })),
             )
             .child(buttons)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(Textarea::new(&self.value).h_full()),
-            );
+            .child(div().flex_1().min_h_0().map(|d| {
+                if self.hidden.is_none() {
+                    return d.child(Textarea::new(&self.value).h_full());
+                }
+                d.flex().flex_col().items_start().gap_2().child(MASK).child(
+                    Button::new("reveal")
+                        .label("显示值")
+                        .on_click(cx.listener(|this, _, w, cx| this.reveal(w, cx))),
+                )
+            }));
         div()
             .size_full()
             .p_3()
@@ -493,6 +553,7 @@ impl EnvVarsView {
             };
             _ = this.update_in(cx, |this, window, cx| {
                 let folder = folder.to_string_lossy().into_owned();
+                this.reveal(window, cx);
                 let mut value = this.edited(cx);
                 if !value.is_empty() && !value.ends_with(';') {
                     value.push(';');
@@ -515,5 +576,28 @@ impl crate::pagestate::Persist for EnvVarsView {
 
     fn load(&mut self, page: &crate::pagestate::Page, window: &mut Window, cx: &mut Context<Self>) {
         page.set_input("filter", &self.filter, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn secrets_are_recognized() {
+        for (name, value) in [
+            ("OPENAI_API_KEY", "x"),
+            ("github_token", "x"),
+            ("DB_PASSWORD", "x"),
+            ("HTTP_PROXY", "http://me:pw@host:80"),
+        ] {
+            assert!(super::secret(name, value), "{name}");
+        }
+        for (name, value) in [
+            ("Path", "C:\\Windows"),
+            ("HTTP_PROXY", "http://127.0.0.1:10809"),
+            ("REPO", "https://host/a:b@c"),
+            ("PWD", "/tmp"),
+        ] {
+            assert!(!super::secret(name, value), "{name}");
+        }
     }
 }
