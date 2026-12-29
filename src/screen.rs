@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
 
@@ -263,6 +264,17 @@ pub fn cursor() -> (i32, i32) {
 pub fn monitor() -> (Area, Area) {
     let (x, y) = cursor();
     monitor_at(x, y)
+}
+
+/// The display scaling of the monitor at (or nearest to) a screen point: 1.5 for 150%.
+pub fn scale_at(x: i32, y: i32) -> f32 {
+    let (mut dpi, mut unused) = (96, 96);
+    // SAFETY: out parameters are live locals.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut unused);
+    }
+    dpi as f32 / 96.
 }
 
 /// The monitor at (or nearest to) a screen point: (bounds, work area).

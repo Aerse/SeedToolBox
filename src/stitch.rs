@@ -1,7 +1,13 @@
 //! Joins repeated captures of a region while it is scrolled by hand: each frame is matched
-//! against the previous one by row hashes to find how far the content moved.
+//! against the previous one to find how far the content moved. Rows are hashed in pieces and
+//! the offset with the largest share of matching pieces wins, so a hovered row, a scroll bar
+//! or changing figures, as web pages have, do not stop the joining.
 
-/// Lowest bit of a row hash: the row is a single colour.
+use std::collections::HashMap;
+
+/// Pieces each row is hashed in.
+const PIECES: usize = 16;
+/// Lowest bit of a piece hash: the piece is a single colour.
 const UNIFORM: u64 = 1;
 
 #[derive(Debug, PartialEq)]
@@ -20,7 +26,9 @@ pub struct Stitcher {
     hash_width: usize,
     max_rows: usize,
     rows: Vec<u8>,
-    previous: Vec<u64>,
+    previous: Vec<u8>,
+    /// The image row at the top of the previous frame; negative above where it started.
+    position: isize,
 }
 
 impl Stitcher {
@@ -39,6 +47,7 @@ impl Stitcher {
             max_rows: 20000.min(250 * 1024 * 1024 / (width * 4).max(1)),
             rows: Vec::new(),
             previous: Vec::new(),
+            position: 0,
         }
     }
 
@@ -46,13 +55,29 @@ impl Stitcher {
         self.rows.len() / (self.width * 4).max(1)
     }
 
-    /// FNV-1a over the row.
-    fn hash(&self, frame: &[u8], y: usize) -> u64 {
-        let start = y * self.width * 4;
-        let row = &frame[start..start + self.hash_width * 4];
+    /// The columns that differ between the two frames. A sidebar or margin that stays put
+    /// while the rest scrolls would otherwise keep every row from matching.
+    fn moving_columns(&self, frame: &[u8]) -> Vec<usize> {
+        let mut moving = vec![false; self.hash_width];
+        for (a, b) in self
+            .previous
+            .chunks_exact(self.width * 4)
+            .zip(frame.chunks_exact(self.width * 4))
+        {
+            for (x, moved) in moving.iter_mut().enumerate() {
+                *moved |= a[x * 4..x * 4 + 3] != b[x * 4..x * 4 + 3];
+            }
+        }
+        (0..self.hash_width).filter(|&x| moving[x]).collect()
+    }
+
+    /// FNV-1a over the given columns of a row.
+    fn hash(&self, frame: &[u8], y: usize, columns: &[usize]) -> u64 {
+        let row = &frame[y * self.width * 4..(y + 1) * self.width * 4];
         let (mut hash, mut uniform) = (14_695_981_039_346_656_037_u64, true);
-        for p in row.as_chunks::<4>().0 {
-            uniform &= p[..3] == row[..3];
+        let first = &row[columns[0] * 4..columns[0] * 4 + 3];
+        for p in columns.iter().map(|&x| &row[x * 4..x * 4 + 3]) {
+            uniform &= p == first;
             let pixel = u64::from(u32::from_le_bytes([p[0], p[1], p[2], 0]));
             hash = (hash ^ pixel).wrapping_mul(1_099_511_628_211);
         }
@@ -61,6 +86,20 @@ impl Stitcher {
         } else {
             hash & !UNIFORM
         }
+    }
+
+    fn hashes(&self, frame: &[u8], columns: &[usize]) -> Vec<[u64; PIECES]> {
+        let size = columns.len().div_ceil(PIECES);
+        (0..self.height)
+            .map(|y| {
+                // Unused pieces stay blank.
+                let mut row = [UNIFORM; PIECES];
+                for (piece, columns) in row.iter_mut().zip(columns.chunks(size)) {
+                    *piece = self.hash(frame, y, columns);
+                }
+                row
+            })
+            .collect()
     }
 
     fn append(&mut self, frame: &[u8], from: usize) {
@@ -79,17 +118,21 @@ impl Stitcher {
             return Added::NoMatch;
         }
         let h = self.height;
-        let hashes: Vec<u64> = (0..h).map(|y| self.hash(frame, y)).collect();
+        let frame = &frame[..self.width * h * 4];
         if self.previous.is_empty() {
             self.append(frame, 0);
-            self.previous = hashes;
+            self.previous = frame.to_vec();
             return Added::First;
         }
-        let prev = &self.previous;
-        let same = prev.iter().zip(&hashes).take_while(|(a, b)| a == b).count();
-        if same == h {
+        let columns = self.moving_columns(frame);
+        if columns.is_empty() {
             return Added::Same;
         }
+        let (prev, hashes) = (
+            self.hashes(&self.previous, &columns),
+            self.hashes(frame, &columns),
+        );
+        let same = prev.iter().zip(&hashes).take_while(|(a, b)| a == b).count();
         // Fixed headers and footers stay in place while the content moves.
         let limit = h / 3;
         let top = same.min(limit);
@@ -104,33 +147,65 @@ impl Stitcher {
         if content < 8 {
             return Added::NoMatch;
         }
-        let (mut best, mut best_score) = (0, 0);
-        for d in 1..content - 4 {
-            let n = content - d;
-            let (allowed, mut misses, mut score) = (n / 10, 0, 0);
-            for y in top..top + n {
-                if hashes[y] != prev[y + d] {
-                    misses += 1;
-                    if misses > allowed {
-                        break;
+        // How often each piece occurs: what repeats down the page (the same name in every
+        // row of a table) says little about how far it moved, what occurs once says a lot.
+        let mut counts = HashMap::new();
+        for piece in prev[top..top + content].iter().flatten() {
+            *counts.entry(*piece).or_insert(0_u32) += 1;
+        }
+        let weights: Vec<[f32; PIECES]> = prev
+            .iter()
+            .map(|row| row.map(|p| 1. / counts.get(&p).map_or(1., |&n| n as f32)))
+            .collect();
+        // The weighted share of pieces agreeing when `after` is `before` moved up `d` rows,
+        // or None unless at least half of all pieces with content agree.
+        let share = |before: &[[u64; PIECES]], after: &[[u64; PIECES]], d: usize, down: bool| {
+            let (mut matched, mut total) = (0_usize, 0_usize);
+            let (mut weighted, mut weight) = (0_f32, 0_f32);
+            for y in top..top + content - d {
+                // The weights belong to the previous frame's rows.
+                let row = &weights[if down { y + d } else { y }];
+                for ((a, b), w) in after[y].iter().zip(&before[y + d]).zip(row) {
+                    // Blank pieces match anything, so only pieces with content count.
+                    if a & UNIFORM == 0 {
+                        total += 1;
+                        weight += w;
+                        if a == b {
+                            matched += 1;
+                            weighted += w;
+                        }
                     }
-                } else if hashes[y] & UNIFORM == 0 {
-                    score += 1;
                 }
             }
-            // Blank rows match anything, so only rows with content count.
-            if misses <= allowed && score >= 4.max(n / 8) && score > best_score {
-                (best, best_score) = (d, score);
+            (matched >= 16 && matched * 2 >= total).then_some(weighted / weight)
+        };
+        // Standing still and scrolling either way compete; the smallest move wins a tie.
+        let (mut best, mut best_share) = (None, 0.);
+        for d in 0..content - 4 {
+            let down = share(&prev, &hashes, d, true);
+            let up = (d > 0).then(|| share(&hashes, &prev, d, false)).flatten();
+            for (moved, found) in [(d as isize, down), (-(d as isize), up)] {
+                if let Some(found) = found
+                    && found > best_share
+                {
+                    (best, best_share) = (Some(moved), found);
+                }
             }
         }
-        if best == 0 {
-            return Added::NoMatch;
+        match best {
+            None => return Added::NoMatch,
+            Some(0) => return Added::Same,
+            Some(moved) => self.position += moved,
         }
-        // The joined footer is replaced by the new rows and this frame's footer.
-        let keep = self.rows.len().saturating_sub(bottom * self.width * 4);
-        self.rows.truncate(keep);
-        self.append(frame, h - bottom - best);
-        self.previous = hashes;
+        self.previous = frame.to_vec();
+        // Only what reaches past the end of the image is new. The joined footer is
+        // replaced by the new rows and this frame's footer.
+        if self.position + h as isize <= self.height() as isize {
+            return Added::Same;
+        }
+        let start = self.height() - bottom;
+        self.rows.truncate(start * self.width * 4);
+        self.append(frame, (start as isize - self.position) as usize);
         if self.height() >= self.max_rows {
             Added::Full
         } else {
@@ -176,6 +251,122 @@ mod tests {
         let image = s.finish().unwrap();
         assert_eq!(image.height(), 95);
         assert_eq!(image.get_pixel(3, 94).0, [3, 0, 94, 255]);
+    }
+
+    #[test]
+    fn a_fixed_sidebar_does_not_stop_the_joining() {
+        let with_sidebar = |from| {
+            let mut data = frame(from, 0);
+            for (i, p) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (i % 50, i / 50);
+                if x < 15 {
+                    *p = [(y * 7) as u8, x as u8, 9, 0];
+                }
+            }
+            data
+        };
+        let mut s = Stitcher::new(50, 60, 1.0);
+        s.add(&with_sidebar(0));
+        assert_eq!(s.add(&with_sidebar(20)), Added::More);
+        assert_eq!(s.height(), 80);
+    }
+
+    /// A 320x400 frame of a table scrolled by `from`: 40-row records whose text differs in
+    /// several places, then `paint` draws what a real page adds on top.
+    fn table(from: usize, paint: impl Fn(usize, usize) -> Option<u8>) -> Vec<u8> {
+        let mut data = Vec::new();
+        for y in 0..400 {
+            let line = from + y;
+            for x in 0..320 {
+                let text = line % 40 > 10 && line % 40 < 30;
+                let v = match paint(x, y) {
+                    Some(v) => v,
+                    None if text => ((line * 31 + x / 3 * 7 + line / 40 * x) % 200) as u8,
+                    None => 255,
+                };
+                data.extend([v, v, v, 0]);
+            }
+        }
+        data
+    }
+
+    fn joins(paint: impl Fn(usize, usize, usize) -> Option<u8>) {
+        let mut s = Stitcher::new(320, 400, 1.0);
+        for (i, from) in [0, 60, 120, 180].into_iter().enumerate() {
+            let added = s.add(&table(from, |x, y| paint(i, x, y)));
+            assert!(added != Added::NoMatch, "frame {i}");
+        }
+        assert_eq!(s.height(), 580);
+    }
+
+    #[test]
+    fn a_hovered_row_does_not_stop_the_joining() {
+        // The row under the pointer is shaded, so it differs from where it was before.
+        joins(|i, _, y| {
+            let line = i * 60 + y;
+            (line / 40 == (i * 60 + 200) / 40 && !(10..30).contains(&(line % 40))).then_some(240)
+        });
+    }
+
+    #[test]
+    fn an_inner_scroll_bar_does_not_stop_the_joining() {
+        // A thumb well left of the right edge, moving slower than the content.
+        joins(|i, x, y| {
+            (260..266).contains(&x).then(|| {
+                if (i * 12..i * 12 + 150).contains(&y) {
+                    90
+                } else {
+                    220
+                }
+            })
+        });
+    }
+
+    #[test]
+    fn changing_figures_above_the_table_do_not_stop_the_joining() {
+        joins(|i, x, y| {
+            (y < 60).then(|| ((x * 3 + y * 5 + usize::from(x < 40) * i * 50) % 250) as u8)
+        });
+    }
+
+    #[test]
+    fn a_repaint_without_scrolling_adds_nothing() {
+        let mut s = Stitcher::new(320, 400, 1.0);
+        s.add(&table(0, |_, _| None));
+        let hovered = table(0, |_, y| (200..210).contains(&y).then_some(240));
+        assert_eq!(s.add(&hovered), Added::Same);
+        assert_eq!(s.height(), 400);
+    }
+
+    /// A log table: every 40-row record is the same except for its first column.
+    fn log(from: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        for y in 0..400 {
+            let line = from + y;
+            let (record, row) = (line / 40, line % 40);
+            for x in 0..320 {
+                let v = match (10..30).contains(&row) {
+                    true if x < 60 => ((record * 53 + row * 7 + x * (record % 7 + 1)) % 200) as u8,
+                    true => ((row * 31 + x / 3 * 7) % 200) as u8,
+                    false => 255,
+                };
+                data.extend([v, v, v, 0]);
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn scrolling_back_up_adds_nothing() {
+        let mut s = Stitcher::new(320, 400, 1.0);
+        s.add(&log(2000));
+        assert_eq!(s.add(&log(2090)), Added::More);
+        for from in [2050, 2000, 1900, 1500, 2000, 2090] {
+            assert!(s.add(&log(from)) != Added::More, "at {from}");
+        }
+        assert_eq!(s.height(), 490);
+        assert_eq!(s.add(&log(2150)), Added::More);
+        assert_eq!(s.height(), 550);
     }
 
     #[test]

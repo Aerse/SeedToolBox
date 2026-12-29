@@ -1,5 +1,6 @@
 //! Drawing of the capture overlay.
 
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -629,6 +630,16 @@ impl Render for Overlay {
                     .h(px(height)),
             );
 
+        // This one window spans every monitor but is drawn at a single scaling, so the
+        // controls are sized for the monitor they appear on.
+        let at = self
+            .selection
+            .map_or((self.mouse.0 as i32, self.mouse.1 as i32), |area| {
+                (area.x + area.w - 1, area.y + area.h - 1)
+            });
+        let zoom_by = crate::screen::scale_at(at.0 + origin.x, at.1 + origin.y) / scale;
+        window.set_rem_size(cx.theme().font_size * zoom_by);
+
         let selection = self.selection;
         if self.mode != Mode::Color {
             let dim = rgba(0x00000070);
@@ -670,7 +681,15 @@ impl Render for Overlay {
                         .border_1()
                         .border_color(rgb(ACCENT)),
                 )
-                .child(tag(x, if y >= 30. { y - 28. } else { y + 4. }, label));
+                .child(tag(
+                    x,
+                    if y >= 30. * zoom_by {
+                        y - 28. * zoom_by
+                    } else {
+                        y + 4.
+                    },
+                    label,
+                ));
             for (hx, hy) in [0., 0.5, 1.]
                 .into_iter()
                 .flat_map(|a| [0., 0.5, 1.].map(|b| (a, b)))
@@ -721,9 +740,9 @@ impl Render for Overlay {
             // On the screen the mouse is on, near its top.
             let (mx, my) = (self.mouse.0 / scale, self.mouse.1 / scale);
             let (sx, sy, sw, _) = screen_at(self.mouse.0 as i32, self.mouse.1 as i32);
-            let top = sy + if my - sy < 80. { 80. } else { 12. };
+            let top = sy + zoom_by * if my - sy < 80. * zoom_by { 80. } else { 12. };
             root = root.child(tag(
-                (mx - 180.).clamp(sx, sx + (sw - 360.).max(0.)),
+                (mx - 180. * zoom_by).clamp(sx, sx + (sw - 360. * zoom_by).max(0.)),
                 top,
                 hint.into(),
             ));
@@ -737,14 +756,15 @@ impl Render for Overlay {
             // Right-aligned under the selection, else above it, else inside; always on
             // the monitor holding the selection's bottom-right corner.
             let (sx, sy, _, sh) = screen_at(area.x + area.w - 1, area.y + area.h - 1);
-            let top = if y + h + 90. <= sy + sh {
+            let room = 90. * zoom_by;
+            let top = if y + h + room <= sy + sh {
                 y + h + 6.
-            } else if y - 90. >= sy {
-                y - 90.
+            } else if y - room >= sy {
+                y - room
             } else {
-                (y + h - 90.).max(sy)
+                (y + h - room).max(sy)
             };
-            let right = (width - (x + w).max(sx + 560.)).max(0.);
+            let right = (width - (x + w).max(sx + 560. * zoom_by)).max(0.);
             let drawing = self.tool.is_some_and(|t| t != Tool::Select);
             let bars = div()
                 .absolute()
