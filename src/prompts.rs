@@ -40,12 +40,17 @@ pub fn trust_key(
         None => format!("首次连接 {address}\n密钥指纹：{key}\n信任并连接？"),
     };
     let reply = RefCell::new(Some(reply));
-    dialogs::confirm(text, window, cx, move |_, cx| {
+    let accept = move |_: &mut Window, cx: &mut App| {
         if let Some(reply) = reply.take() {
             let _ = reply.send(true);
         }
         trusted((address.clone(), key.clone()), cx);
-    });
+    };
+    // A changed key may be an impostor: accepting it must be deliberate.
+    match known {
+        Some(_) => dialogs::confirm_danger(text, window, cx, accept),
+        None => dialogs::confirm(text, window, cx, accept),
+    }
 }
 
 pub fn confirm(text: String, reply: oneshot::Sender<bool>, window: &mut Window, cx: &mut App) {

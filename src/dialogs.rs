@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -39,6 +39,26 @@ pub fn confirm(
     cx: &mut App,
     yes: impl Fn(&mut Window, &mut App) + 'static,
 ) {
+    ask(text, ButtonVariant::Primary, window, cx, yes);
+}
+
+/// For risky answers: opens with 取消 focused, so a stray Enter declines.
+pub fn confirm_danger(
+    text: String,
+    window: &mut Window,
+    cx: &mut App,
+    yes: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    ask(text, ButtonVariant::Danger, window, cx, yes);
+}
+
+fn ask(
+    text: String,
+    ok: ButtonVariant,
+    window: &mut Window,
+    cx: &mut App,
+    yes: impl Fn(&mut Window, &mut App) + 'static,
+) {
     let yes = Rc::new(yes);
     window.open_alert_dialog(cx, move |alert, _, _| {
         let yes = yes.clone();
@@ -49,6 +69,7 @@ pub fn confirm(
             .button_props(
                 DialogButtonProps::default()
                     .ok_text("确定")
+                    .ok_variant(ok)
                     .cancel_text("取消")
                     .show_cancel(true),
             )
@@ -325,4 +346,63 @@ pub fn typed_form(
                 }
             }))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui_kit::component::{Root, WindowExt};
+    use gpui_kit::{
+        App, AppContext, Empty, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, Window,
+    };
+
+    type Ask = fn(String, &mut Window, &mut App, Box<dyn Fn(&mut Window, &mut App)>);
+
+    /// Whether pressing Enter as soon as the dialog is up accepts it.
+    fn enter_accepts(cx: &mut TestAppContext, ask: Ask) -> bool {
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Empty);
+            Root::new(view, window, cx)
+        });
+        let accepted = Rc::new(Cell::new(false));
+        let flag = accepted.clone();
+        cx.update(|window, cx| {
+            let yes = Box::new(move |_: &mut Window, _: &mut App| flag.set(true));
+            ask("?".into(), window, cx, yes);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // Buttons act when the key is released, so send both halves.
+        let keystroke = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+        let open = cx.update(|window, cx| window.has_active_dialog(cx));
+        assert!(!open, "Enter must answer the dialog");
+        accepted.get()
+    }
+
+    #[gpui_kit::test]
+    fn enter_accepts_an_ordinary_question(cx: &mut TestAppContext) {
+        assert!(enter_accepts(cx, |t, w, cx, yes| super::confirm(
+            t, w, cx, yes
+        )));
+    }
+
+    #[gpui_kit::test]
+    fn enter_declines_a_risky_question(cx: &mut TestAppContext) {
+        assert!(!enter_accepts(cx, |t, w, cx, yes| super::confirm_danger(
+            t, w, cx, yes
+        )));
+    }
 }

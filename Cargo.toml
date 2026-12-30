@@ -74,9 +74,17 @@ windows-core = "=0.62.2"
 
 [dev-dependencies]
 rand = "0.10"
+gpui-kit = { version = "1.2.0", features = ["test-support"] }
 
 [build-dependencies]
 embed-resource = "3"
+
+# Full debug info made up much of a 100 GB target folder.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # minify-html without lightningcss defaults, see vendor/minify-html/Cargo.toml
 [patch.crates-io]

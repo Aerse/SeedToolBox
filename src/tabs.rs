@@ -140,6 +140,7 @@ impl Terminals {
             }
             cx.notify();
         });
+        let book = Book::load();
         let mut page = Self {
             search,
             _search: watch,
@@ -147,10 +148,10 @@ impl Terminals {
             tree_focus: cx.focus_handle(),
             collapsed: Default::default(),
             pending_group: None,
-            book: Book::load(),
+            error: book.broken.clone(),
+            book,
             tabs: Vec::new(),
             active: 0,
-            error: None,
             side: None,
             show_transfers: false,
             hide_hosts: false,

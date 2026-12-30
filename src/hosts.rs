@@ -1,6 +1,10 @@
 //! Data\terminal.json, in the same format as the C# version. Secrets are DPAPI-protected base64.
 
-use std::{collections::BTreeMap, fs, io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -190,6 +194,9 @@ pub struct Book {
     pub known_hosts: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+    /// Why terminal.json could not be loaded. Such a book is never written.
+    #[serde(skip)]
+    pub broken: Option<String>,
 }
 
 fn path() -> PathBuf {
@@ -197,25 +204,48 @@ fn path() -> PathBuf {
 }
 
 impl Book {
-    /// A file that cannot be parsed is kept as .bad and an empty book returned.
+    /// A missing file gives an empty book. So does one that cannot be read or
+    /// parsed (also kept as .bad), but that book refuses to save over it.
     pub fn load() -> Self {
-        let Ok(text) = fs::read_to_string(path()) else {
-            return Self::default();
+        Self::load_from(&path())
+    }
+
+    fn load_from(path: &Path) -> Self {
+        let error = match fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+                Ok(book) => return book,
+                Err(error) => {
+                    let _ = fs::copy(path, path.with_extension("json.bad"));
+                    format!("{} 格式错误：{error}", path.display())
+                }
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(error) => format!("无法读取 {}：{error}", path.display()),
         };
-        match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
-            Ok(book) => book,
-            Err(_) => {
-                let _ = fs::copy(path(), path().with_extension("json.bad"));
-                Self::default()
-            }
+        Self {
+            broken: Some(format!("{error}。本次改动不会保存，处理后请重启")),
+            ..Self::default()
         }
     }
 
+    /// Keeps the previous version as .bak.
     pub fn save(&self) -> io::Result<()> {
-        let temporary = path().with_extension("json.tmp");
-        fs::create_dir_all(crate::store::data_dir())?;
+        self.save_to(&path())
+    }
+
+    fn save_to(&self, path: &Path) -> io::Result<()> {
+        if let Some(error) = &self.broken {
+            return Err(io::Error::other(error.clone()));
+        }
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let temporary = path.with_extension("json.tmp");
         fs::write(&temporary, serde_json::to_string_pretty(self)?)?;
-        fs::rename(temporary, path())
+        if path.exists() {
+            fs::copy(path, path.with_extension("json.bak"))?;
+        }
+        fs::rename(temporary, path)
     }
 
     pub fn host(&self, id: &str) -> Option<&Host> {
@@ -285,5 +315,30 @@ mod tests {
         let text = serde_json::to_string(&book).unwrap();
         assert!(text.contains("Snippets") && text.contains("Color"));
         assert_eq!(book.hosts[0].port, 22);
+    }
+
+    #[test]
+    fn a_book_that_failed_to_load_is_never_written() {
+        let dir = std::env::temp_dir().join(format!("book-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("terminal.json");
+
+        let mut book = Book::load_from(&file);
+        assert!(book.broken.is_none(), "a missing file is a fresh start");
+        book.save_to(&file).unwrap();
+        book.extra.insert("PanelWidth".into(), 300.into());
+        book.save_to(&file).unwrap();
+        let previous = fs::read_to_string(file.with_extension("json.bak")).unwrap();
+        assert!(!previous.contains("PanelWidth"));
+
+        fs::write(&file, "{ half written").unwrap();
+        assert!(Book::load_from(&file).save_to(&file).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{ half written");
+
+        // A directory in the file's place stands in for a file that cannot be read.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(Book::load_from(&file).broken.is_some());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
