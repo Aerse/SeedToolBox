@@ -591,3 +591,82 @@ fn every_tab_keeps_its_own_agent_and_conversation(cx: &mut TestAppContext) {
     assert_eq!(agents, ["pi", "from-a-newer-version"]);
     let _ = fs::remove_dir_all(dir);
 }
+
+#[gpui_kit::test]
+fn two_tabs_on_one_conversation_do_not_both_reopen_it(cx: &mut TestAppContext) {
+    let dir = folder("shared");
+    let mut settings = data::Data::default();
+    settings.restore_on_startup = true;
+    for (id, path) in [("a", "甲"), ("b", "乙")] {
+        let path = dir.join(path);
+        fs::create_dir_all(&path).unwrap();
+        settings.folders.push(data::Folder {
+            id: id.into(),
+            path: path.display().to_string(),
+            ..Default::default()
+        });
+        for n in 1..=2 {
+            settings.parked.push(data::Parked {
+                id: format!("{id}{n}"),
+                folder: id.into(),
+                session_id: Some(format!("stb-shared-{id}")),
+                ..Default::default()
+            });
+        }
+    }
+    // A folder that does not continue conversations starts each tab afresh.
+    let path = dir.join("丙");
+    fs::create_dir_all(&path).unwrap();
+    settings.folders.push(data::Folder {
+        id: "c".into(),
+        path: path.display().to_string(),
+        resume: false,
+        ..Default::default()
+    });
+    settings.parked.push(data::Parked {
+        id: "c1".into(),
+        folder: "c".into(),
+        session_id: Some("stb-shared-c".into()),
+        ..Default::default()
+    });
+    // One window is restored at startup, the other opened by hand.
+    settings.open.push(data::OpenPane {
+        folder: "a".into(),
+        active: "a1".into(),
+        ..Default::default()
+    });
+    fs::write(dir.join(NAME), data::serialize(&settings).unwrap()).unwrap();
+
+    let (view, cx) = open(&dir, cx);
+    cx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.show("b", window, cx);
+            // Closing and reopening a window where both tabs resumed one conversation.
+            let tabs = &mut this
+                .panes
+                .iter_mut()
+                .find(|p| p.folder == "b")
+                .unwrap()
+                .tabs;
+            tabs[1].session_id = tabs[0].session_id.clone();
+            this.close_pane("b", window, cx);
+            this.show("b", window, cx);
+            this.show("c", window, cx);
+        })
+    });
+    let sessions = cx.read(|cx| {
+        let tabs = view.read(cx).panes.iter().flat_map(|p| &p.tabs);
+        tabs.map(|t| (t.id.clone(), t.session_id.clone().unwrap()))
+            .collect::<std::collections::HashMap<_, _>>()
+    });
+    for id in ["a", "b"] {
+        assert_eq!(sessions[&format!("{id}1")], format!("stb-shared-{id}"));
+        assert_ne!(sessions[&format!("{id}2")], format!("stb-shared-{id}"));
+    }
+    assert_ne!(sessions["c1"], "stb-shared-c");
+    rounds(cx);
+    let saved = fs::read_to_string(dir.join(NAME)).unwrap();
+    assert!(saved.contains(&sessions["a2"]), "{saved}");
+    quit(cx);
+    let _ = fs::remove_dir_all(dir);
+}

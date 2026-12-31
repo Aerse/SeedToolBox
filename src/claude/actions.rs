@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui_kit::*;
 
 use super::data::{self, Folder};
-use super::{Pane, Workbench};
+use super::{Pane, Workbench, panes};
 use crate::dialogs::{self, Kind};
 
 impl Workbench {
@@ -44,10 +44,15 @@ impl Workbench {
             let opened = self.data.folders.remove(i);
             self.data.folders.insert(0, opened);
         }
-        let (mine, others) = std::mem::take(&mut self.data.parked)
+        let (mut mine, others) = std::mem::take(&mut self.data.parked)
             .into_iter()
             .partition::<Vec<_>, _>(|p| p.folder == folder);
         self.data.parked = others;
+        let open = self.panes.iter().flat_map(|p| &p.tabs);
+        panes::unshare(
+            &mut mine,
+            open.filter_map(|t| t.session_id.clone()).collect(),
+        );
         if mine.is_empty() {
             return self.open_tab(folder, None, false, window, cx);
         }

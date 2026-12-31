@@ -1,6 +1,6 @@
 //! Opening, closing and remembering terminals.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -111,7 +111,8 @@ impl Workbench {
     }
 
     /// Takes over settings just read and brings their windows back.
-    fn adopt(&mut self, data: data::Data, window: &mut Window, cx: &mut Context<Self>) {
+    fn adopt(&mut self, mut data: data::Data, window: &mut Window, cx: &mut Context<Self>) {
+        unshare(&mut data.parked, HashSet::new());
         // Restoring gives such a tab a conversation id, which has to reach the file.
         let unnamed: Vec<String> = data
             .parked
@@ -377,8 +378,9 @@ impl Workbench {
         let command = match agent {
             None => String::new(),
             Some(agent) => {
-                // Pi would continue a known id, so a fresh start needs a fresh one.
-                if agent == Agent::Pi && !folder.resume {
+                // A fresh start needs a fresh id: Pi would continue a known one, and
+                // Claude Code refuses to create a conversation that already exists.
+                if !folder.resume {
                     *session = None;
                 }
                 if agent.names_sessions() {
@@ -552,5 +554,17 @@ impl Workbench {
             t.session_id = session;
         }
         view.update(cx, |view, cx| view.relaunch(launch, cx));
+    }
+}
+
+/// Two tabs can reach one conversation through `/resume`. Only the first keeps it, so
+/// that reopening them does not run it twice; the others start a new one.
+pub(super) fn unshare(parked: &mut [Parked], mut taken: HashSet<String>) {
+    for tab in parked {
+        if let Some(id) = &tab.session_id
+            && !taken.insert(id.clone())
+        {
+            tab.session_id = None;
+        }
     }
 }

@@ -467,3 +467,8 @@ Thin LTO 对比（独立目录完整编译各 1 次）：默认 release 168 秒�
 许可证：安装清单增加 Ocr 的 NOTICE、PaddleOCR 与 ONNX Runtime 1.20.1 的许可证，以及由 scripts/licenses.ps1 生成的 THIRD-PARTY-LICENSES.txt（821 个依赖，其中 74 个包没有附带许可证文件，只列名称和许可证标识）。安装脚本更换这些说明文件时不要求关闭工作台。
 对外分发前仍需确认：ONNX 模型的转换来源没有记录；assets 下其他资源的授权没有逐项核对。
 性能项（4A 两项）仍未做：实际程序与正在运行的安装版共用单实例锁，release 构建启动时还会改开机启动路径，需要独立的 Windows 账户或虚拟机。
+
+### 记录：会话重开的两个遗留问题
+
+“记录：阶段五审查与修复”里未改的两项现已修复：读入配置和重开窗口时，同一会话只留给第一个页签，其余换新会话（panes::unshare）；项目关闭“接着会话”时，Claude 页签和 Pi 一样使用新会话 ID。
+测试：two_tabs_on_one_conversation_do_not_both_reopen_it，修复前失败。全部 273 通过 / 0 失败 / 7 忽略。未用真实 Claude 验证。
