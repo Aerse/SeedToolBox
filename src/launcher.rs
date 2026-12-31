@@ -39,6 +39,16 @@ fn row(entry: Entry, title: &str, subtitle: &str) -> Row {
     }
 }
 
+/// Where the tab being dragged would land.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TabPreview {
+    pub from: usize,
+    pub to: usize,
+    /// The tab it just traded places with. Tabs differ in width, so that one can
+    /// still be under the pointer and must not trade back.
+    pub passed: Option<usize>,
+}
+
 pub struct Launcher {
     pub data: store::Data,
     /// Set when launcher.json could not be read; nothing is saved then.
@@ -48,6 +58,10 @@ pub struct Launcher {
     pub highlight: usize,
     pub group: usize,
     pub message: Option<String>,
+    /// The dragged tile (group, index) and the slot it would take. Nothing moves
+    /// until the drop.
+    pub tile_preview: Option<((usize, usize), usize)>,
+    pub tab_preview: Option<TabPreview>,
     apps: Vec<apps::App>,
     icons: HashMap<String, Option<Arc<RenderImage>>>,
     file_task: Option<Task<()>>,
@@ -91,6 +105,8 @@ impl Launcher {
             highlight: 0,
             group: 0,
             message,
+            tile_preview: None,
+            tab_preview: None,
             apps: Vec::new(),
             icons: HashMap::new(),
             file_task: None,
@@ -584,3 +600,7 @@ fn image_file(path: &str) -> Option<Arc<RenderImage>> {
     image.pixels_mut().for_each(|p| p.0.swap(0, 2));
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
 }
+
+#[cfg(test)]
+#[path = "launcher_test.rs"]
+mod tests;

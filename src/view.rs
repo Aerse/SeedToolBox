@@ -7,7 +7,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::launcher::{Entry, Launcher};
+use crate::edit::move_within;
+use crate::launcher::{Entry, Launcher, TabPreview};
 use crate::style;
 
 const GRAY: u32 = style::MUTED;
@@ -103,61 +104,81 @@ impl Launcher {
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let count = self.data.groups.len();
-        let tabs =
-            self.data.groups.iter().enumerate().map(|(g, group)| {
-                let name = group.name.clone();
-                let menu_view = view.clone();
-                div()
-                    .id(("tab", g))
-                    .flex_none()
-                    .px_3()
-                    .py_1()
-                    .text_sm()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .when(g == self.group, |d| {
-                        d.bg(rgb(style::ACCENT)).text_color(rgb(style::CARD))
-                    })
-                    .when(g != self.group, |d| {
-                        d.text_color(rgb(style::MUTED))
-                            .hover(|d| d.bg(rgb(style::HOVER)))
-                    })
-                    .child(name.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.group = g;
-                        cx.notify();
-                    }))
-                    .on_drag(DragGroup(g, name), |drag, _, _, cx| {
-                        cx.new(|_| Ghost(drag.1.clone()))
-                    })
-                    .on_drop(cx.listener(move |this, drag: &DragGroup, _, cx| {
-                        this.move_group(drag.0, g, cx)
-                    }))
-                    .on_drop(cx.listener(move |this, drag: &DragItem, _, cx| {
-                        if drag.0 != g {
-                            this.move_item((drag.0, drag.1), g, usize::MAX, cx)
+        let dragged = self.tab_preview.filter(|p| p.from < count);
+        let mut order: Vec<usize> = (0..count).collect();
+        if let Some(preview) = dragged {
+            move_within(&mut order, preview.from, preview.to);
+        }
+        let tabs = order.into_iter().enumerate().map(|(slot, g)| {
+            let name = self.data.groups[g].name.clone();
+            let menu_view = view.clone();
+            div()
+                .id(("tab", g))
+                .flex_none()
+                .px_3()
+                .py_1()
+                .text_sm()
+                .rounded_full()
+                .cursor_pointer()
+                .when(g == self.group, |d| {
+                    d.bg(rgb(style::ACCENT)).text_color(rgb(style::CARD))
+                })
+                .when(g != self.group, |d| {
+                    d.text_color(rgb(style::MUTED))
+                        .hover(|d| d.bg(rgb(style::HOVER)))
+                })
+                .child(name.clone())
+                .when(dragged.is_some_and(|p| p.from == g), |d| d.opacity(0.35))
+                .debug_selector({
+                    let name = name.clone();
+                    move || format!("tab-{name}")
+                })
+                .drag_over::<DragItem>(move |style, drag, _, _| {
+                    if drag.0 != g {
+                        style.bg(rgb(SELECTED))
+                    } else {
+                        style
+                    }
+                })
+                .on_drag_move(
+                    cx.listener(move |this, e: &DragMoveEvent<DragGroup>, _, cx| {
+                        if e.bounds.contains(&e.event.position) {
+                            this.hover_tab(g, slot, cx)
                         }
-                    }))
-                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-                        cx.stop_propagation();
-                        this.group = g;
-                        this.add_dropped(paths, cx)
-                    }))
-                    .context_menu(move |menu, _, _| {
-                        let menu = entry(menu, &menu_view, "新建分组", |this, window, cx| {
-                            this.new_group(window, cx)
-                        });
-                        let menu = entry(
-                            menu,
-                            &menu_view,
-                            "重命名分组",
-                            move |this, window, cx| this.rename_group(g, window, cx),
-                        );
-                        entry(menu, &menu_view, "删除分组", move |this, window, cx| {
-                            this.delete_group(g, window, cx)
-                        })
+                    }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.group = g;
+                    cx.notify();
+                }))
+                .on_drag(DragGroup(g, name), |drag, _, _, cx| {
+                    cx.new(|_| Ghost(drag.1.clone()))
+                })
+                .on_drop(cx.listener(move |this, drag: &DragItem, _, cx| {
+                    if drag.0 != g {
+                        this.move_item((drag.0, drag.1), g, usize::MAX, cx)
+                    }
+                }))
+                .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                    cx.stop_propagation();
+                    this.group = g;
+                    this.add_dropped(paths, cx)
+                }))
+                .context_menu(move |menu, _, _| {
+                    let menu = entry(menu, &menu_view, "新建分组", |this, window, cx| {
+                        this.new_group(window, cx)
+                    });
+                    let menu = entry(
+                        menu,
+                        &menu_view,
+                        "重命名分组",
+                        move |this, window, cx| this.rename_group(g, window, cx),
+                    );
+                    entry(menu, &menu_view, "删除分组", move |this, window, cx| {
+                        this.delete_group(g, window, cx)
                     })
-            });
+                })
+        });
         let current = self.data.groups[self.group].view().to_string();
         let modes = [("Large", "大"), ("Small", "小"), ("List", "列")].map(|(mode, label)| {
             div()
@@ -184,6 +205,28 @@ impl Launcher {
             .child(
                 div()
                     .id("tabs")
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DragGroup>, _, cx| {
+                        let from = e.drag(cx).0;
+                        let inside = e.bounds.contains(&e.event.position);
+                        let next = inside.then(|| {
+                            this.tab_preview.unwrap_or(TabPreview {
+                                from,
+                                to: from,
+                                passed: None,
+                            })
+                        });
+                        if next != this.tab_preview {
+                            this.tab_preview = next;
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(|this, drag: &DragGroup, _, cx| {
+                        if let Some(preview) = this.tab_preview.take()
+                            && preview.from == drag.0
+                        {
+                            this.move_group(preview.from, preview.to, cx)
+                        }
+                    }))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -226,11 +269,51 @@ impl Launcher {
             )
     }
 
+    /// Takes the previewed slot. Without a preview (the wheel switched groups
+    /// mid-drag) the item goes to the tile it was dropped on.
+    fn drop_item(
+        &mut self,
+        from: (usize, usize),
+        tile: Option<(usize, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        match (self.tile_preview.take(), tile) {
+            (Some((dragged, to)), _) if dragged == from => self.move_item(from, from.0, to, cx),
+            (_, Some((g, i))) => self.move_item(from, g, i, cx),
+            _ => {}
+        }
+    }
+
+    /// The pointer of a tab drag is over the tab of group `g`, shown at `slot`.
+    fn hover_tab(&mut self, g: usize, slot: usize, cx: &mut Context<Self>) {
+        let Some(mut next) = self.tab_preview else {
+            return;
+        };
+        if g == next.from {
+            next.passed = None;
+        } else if next.passed != Some(g) {
+            next.to = slot;
+            next.passed = Some(g);
+        }
+        if Some(next) != self.tab_preview {
+            self.tab_preview = Some(next);
+            cx.notify();
+        }
+    }
+
     fn tiles(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let g = self.group;
         let mode = self.data.groups[g].view().to_string();
         let mut tiles = Vec::new();
-        for i in 0..self.data.groups[g].items.len() {
+        let count = self.data.groups[g].items.len();
+        let mut order: Vec<usize> = (0..count).collect();
+        let dragged = self
+            .tile_preview
+            .filter(|&((group, i), _)| group == g && i < count);
+        if let Some(((_, from), to)) = dragged {
+            move_within(&mut order, from, to);
+        }
+        for (slot, i) in order.into_iter().enumerate() {
             let item = &self.data.groups[g].items[i];
             let (name, path) = (item.name.clone(), item.path.clone());
             let icon = self.item_icon(g, i);
@@ -248,12 +331,32 @@ impl Launcher {
                 .rounded_lg()
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(style::HOVER)))
+                .debug_selector({
+                    let name = name.clone();
+                    move || format!("tile-{name}")
+                })
                 .on_drag(DragItem(g, i, name.clone()), |drag, _, _, cx| {
                     cx.new(|_| Ghost(drag.2.clone()))
                 })
                 .on_drop(cx.listener(move |this, drag: &DragItem, _, cx| {
-                    this.move_item((drag.0, drag.1), g, i, cx)
-                }));
+                    this.drop_item((drag.0, drag.1), Some((g, i)), cx)
+                }))
+                .when(dragged.is_some_and(|(from, _)| from.1 == i), |d| {
+                    d.opacity(0.35).bg(rgb(SELECTED))
+                })
+                .on_drag_move(
+                    cx.listener(move |this, e: &DragMoveEvent<DragItem>, _, cx| {
+                        // Unset outside the list, where a scrolled-away tile may still be.
+                        if let Some((from, to)) = this.tile_preview
+                            && to != slot
+                            && from.0 == g
+                            && e.bounds.contains(&e.event.position)
+                        {
+                            this.tile_preview = Some((from, slot));
+                            cx.notify();
+                        }
+                    }),
+                );
             let tile = match mode.as_str() {
                 "Small" => base
                     .gap_2()
@@ -394,6 +497,11 @@ impl Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A drag can end anywhere, with or without a drop.
+        if !cx.has_active_drag() {
+            self.tile_preview = None;
+            self.tab_preview = None;
+        }
         let searching = self.searching(cx);
         // The navigation rail, the margins and the card padding around the grid.
         let room = f32::from(window.viewport_size().width) - 68. - 36. - 16.;
@@ -498,6 +606,20 @@ impl Render for Launcher {
             .child(
                 div()
                     .id("launcher-body")
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DragItem>, _, cx| {
+                        let drag = e.drag(cx);
+                        let from = (drag.0, drag.1);
+                        let inside = e.bounds.contains(&e.event.position);
+                        let next = (inside && from.0 == this.group)
+                            .then(|| this.tile_preview.unwrap_or((from, from.1)));
+                        if next != this.tile_preview {
+                            this.tile_preview = next;
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(|this, drag: &DragItem, _, cx| {
+                        this.drop_item((drag.0, drag.1), None, cx)
+                    }))
                     .flex_1()
                     .min_h_0()
                     .flex()

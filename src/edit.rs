@@ -6,7 +6,7 @@ use crate::dialogs::Kind;
 use crate::launcher::Launcher;
 use crate::{dialogs, store};
 
-fn move_within<T>(list: &mut Vec<T>, from: usize, to: usize) {
+pub(crate) fn move_within<T>(list: &mut Vec<T>, from: usize, to: usize) {
     if from < list.len() {
         let value = list.remove(from);
         list.insert(to.min(list.len()), value);
