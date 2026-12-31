@@ -112,3 +112,23 @@ fn a_failed_save_is_repeated(cx: &mut TestAppContext) {
     assert!(dir.join("notes.json.bak").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui_kit::test]
+fn retrying_after_an_outside_change_deletes_nothing_in_the_cloud(cx: &mut TestAppContext) {
+    let dir = testing::folder("notes-changed");
+    let path = dir.join("notes.json");
+    fs::write(&path, SAVED).unwrap();
+    let notes = open(path.clone(), cx);
+    // Another program puts an older version in place; the next save notices.
+    fs::write(&path, r#"{"Notes":[]}"#).unwrap();
+    cx.update(|cx| notes.update(cx, |notes, cx| notes.add(cx)));
+    wait(cx, 2);
+    let state = State {
+        known_notes: ["a".to_string()].into(),
+        ..Default::default()
+    };
+    files::save_state(&dir, &state).unwrap();
+    cx.update(|cx| notes.update(cx, |notes, cx| notes.recover(Recover::Retry, cx)));
+    assert!(files::load_state(&dir).unwrap().known_notes.is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}

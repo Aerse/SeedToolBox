@@ -221,6 +221,15 @@ impl ApiView {
         cx.notify();
     }
 
+    /// Writes the data file and reports `done`, unless the write failed and said so.
+    fn persist_then_say(&mut self, done: impl Into<String>, cx: &mut Context<Self>) {
+        self.persist();
+        match self.failed {
+            None => self.say(done, cx),
+            Some(_) => cx.notify(),
+        }
+    }
+
     /// `data` with the open tabs; the caller clears them again.
     fn snapshot(&mut self) -> &Data {
         self.data.tabs = self

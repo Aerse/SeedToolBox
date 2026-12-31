@@ -1,7 +1,7 @@
 //! Screen tools core: settings (screentools.json, as the old app), screen capture,
 //! window rectangles, capture history and colour history.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
@@ -579,7 +579,11 @@ pub fn history_folder() -> PathBuf {
 
 /// Newest first.
 pub fn history() -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(history_folder())
+    history_in(&history_folder())
+}
+
+fn history_in(folder: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .filter_map(|e| Some(e.ok()?.path()))
@@ -589,18 +593,38 @@ pub fn history() -> Vec<PathBuf> {
     files
 }
 
-/// History and auto-save, once per screenshot that leaves the overlay. Run off the UI thread.
-pub fn keep(png: &[u8]) -> std::io::Result<()> {
-    let settings = settings();
-    let now = chrono::Local::now().naive_local();
-    if settings.history_count > 0 {
-        let folder = history_folder();
-        std::fs::create_dir_all(&folder)?;
-        let name = now.format("%Y%m%d_%H%M%S_%3f").to_string();
-        std::fs::write(free_path(&folder, &name), png)?;
-        for old in history().into_iter().skip(settings.history_count) {
+/// The settings, and whether they are what the user chose rather than a stand-in.
+fn settings_at(path: PathBuf) -> (Settings, bool) {
+    let (file, mut settings) = crate::store::open_at::<Settings>(path);
+    migrate(&mut settings);
+    (settings, file.trouble().is_none())
+}
+
+/// Saves a screenshot and, when `trim`, deletes all but the newest `count`.
+fn add_to_history(
+    folder: &Path,
+    name: &str,
+    png: &[u8],
+    count: usize,
+    trim: bool,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    std::fs::write(free_path(folder, name), png)?;
+    if trim {
+        for old in history_in(folder).into_iter().skip(count) {
             std::fs::remove_file(old)?;
         }
+    }
+    Ok(())
+}
+
+/// History and auto-save, once per screenshot that leaves the overlay. Run off the UI thread.
+pub fn keep(png: &[u8]) -> std::io::Result<()> {
+    let (settings, read) = settings_at(crate::store::data_dir().join(format!("{FILE}.json")));
+    let now = chrono::Local::now().naive_local();
+    if settings.history_count > 0 {
+        let name = now.format("%Y%m%d_%H%M%S_%3f").to_string();
+        add_to_history(&history_folder(), &name, png, settings.history_count, read)?;
     }
     if settings.auto_save {
         let folder = match settings.auto_save_folder.as_str() {
@@ -707,5 +731,32 @@ mod tests {
                 h: 2
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use crate::safefile::testing;
+
+    #[test]
+    fn unread_settings_delete_no_screenshot() {
+        let dir = testing::folder("shots");
+        let path = dir.join("screentools.json");
+        std::fs::write(&path, r#"{"HistoryCount":500}"#).unwrap();
+        assert!(settings_at(path.clone()).1);
+        let held = testing::lock(&path);
+        let (_, read) = settings_at(path);
+        drop(held);
+        assert!(!read);
+
+        let shots = dir.join("captures");
+        for name in ["1", "2", "3"] {
+            add_to_history(&shots, name, b"png", 1, read).unwrap();
+        }
+        assert_eq!(history_in(&shots).len(), 3);
+        add_to_history(&shots, "4", b"png", 2, true).unwrap();
+        assert_eq!(history_in(&shots).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

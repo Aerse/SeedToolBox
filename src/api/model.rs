@@ -402,7 +402,8 @@ fn secrets(value: &mut Value, convert: &dyn Fn(&str) -> String) {
                 .get("Key")
                 .and_then(Value::as_str)
                 .is_some_and(|k| SECRET_HEADERS.contains(&k.to_ascii_lowercase().as_str()));
-            if secret.is_some_and(|s| s || credential) {
+            // A row written before rows had `Secret` is still a credential by its name.
+            if secret == Some(true) || credential {
                 apply(map.get_mut("Value"));
             }
             for child in map.values_mut() {
@@ -530,6 +531,9 @@ fn sealed(previous: &[u8]) -> Vec<u8> {
     let Ok(mut root) = serde_json::from_slice::<Value>(text) else {
         return previous.to_vec();
     };
+    if root.is_object() && root["Version"].as_u64().unwrap_or(0) < 2 {
+        migrate(&mut root);
+    }
     let before = root.clone();
     secrets(&mut root, &protect);
     match root == before {
@@ -616,6 +620,19 @@ mod tests {
             assert!(text.contains("dpapi:not-ours"), "{name}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_backup_of_an_old_format_holds_no_plain_secret() {
+        for old in [
+            r#"{"Collections":[{"Name":"c","Requests":[{"Headers":"Authorization: plain-marker"}]}]}"#,
+            r#"{"Version":2,"Globals":[{"Key":"Authorization","Value":"plain-marker"}]}"#,
+        ] {
+            let kept = String::from_utf8(sealed(old.as_bytes())).unwrap();
+            assert!(!kept.contains("plain-marker"), "{kept}");
+        }
+        let harmless = br#"{"Collections":[{"Name":"c","Requests":[{"Headers":"A: 1"}]}]}"#;
+        assert_eq!(sealed(harmless), harmless);
     }
 
     #[test]

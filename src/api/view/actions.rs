@@ -256,8 +256,7 @@ impl ApiView {
                 for path in paths {
                     notes.push(this.import_file(&path));
                 }
-                this.persist();
-                this.say(notes.join("；"), cx);
+                this.persist_then_say(notes.join("；"), cx);
             });
         })
         .detach();

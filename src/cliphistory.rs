@@ -1,6 +1,7 @@
 //! Clipboard history kept in `Data\Clipboard`, readable by the C# version: history.json is
 //! DPAPI-encrypted, settings are in clipboard.json.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -96,10 +97,11 @@ pub fn folder() -> PathBuf {
 }
 
 /// The version guards against an older snapshot overwriting a newer one.
-static WRITTEN: Mutex<u64> = Mutex::new(0);
+static WRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 
 fn write(folder: &Path, entries: &[Entry], version: u64) -> Result<(), String> {
-    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut versions = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    let written = versions.entry(folder.to_path_buf()).or_default();
     if version <= *written {
         return Ok(());
     }
@@ -249,6 +251,8 @@ pub struct History {
     copied: Option<String>,
     version: u64,
     save_task: Option<Task<()>>,
+    /// Where history.json and the pictures are.
+    folder: PathBuf,
     /// Ids dropped by the size limit or expiry since sync last asked.
     trimmed: Vec<String>,
 }
@@ -283,14 +287,7 @@ impl History {
         })
         .detach();
         cx.on_app_quit(|this, _| {
-            if this.save_task.take().is_some()
-                && this.unread.is_none()
-                && let Err(e) = write(&folder(), &this.entries, this.version)
-            {
-                // Not saved anywhere else: the history is private and only kept encrypted.
-                let _ = crate::sync::files::forget_known(&crate::store::data_dir(), false, true);
-                win::alert(&format!("最近的剪贴板记录没有保存成功：{e}"));
-            }
+            this.close();
             async {}
         })
         .detach();
@@ -308,25 +305,50 @@ impl History {
             copied: None,
             version: 0,
             save_task: None,
+            folder: folder(),
             trimmed: Vec::new(),
         };
         if this.unread.is_some() {
-            crate::store::retry_until(cx, |this: &mut Self, cx| {
-                if this.unread.is_some() && this.read_again(&folder()) {
-                    this.expire(cx);
-                    cx.notify();
-                }
-                this.unread.is_none()
-            })
-            .detach();
+            crate::store::retry_until(cx, |this: &mut Self, cx| this.retry_read(cx)).detach();
         }
         this.expire(cx);
         this
     }
 
+    /// Writes on the way out what the file does not have yet.
+    fn close(&mut self) {
+        let mut pending = self.save_task.take().is_some();
+        if self.unread.is_some() {
+            if self.entries.is_empty() {
+                return;
+            }
+            if !self.read_again(&self.folder.clone()) {
+                win::alert("剪贴板历史一直读不出，这次运行中复制的内容没有保存。原有历史未改动。");
+                return;
+            }
+            self.version += 1;
+            pending = true;
+        }
+        if pending && let Err(e) = write(&self.folder, &self.entries, self.version) {
+            // Not saved anywhere else: the history is private and only kept encrypted.
+            let _ = crate::sync::files::forget_known(&crate::store::data_dir(), false, true);
+            win::alert(&format!("最近的剪贴板记录没有保存成功：{e}"));
+        }
+    }
+
+    /// Another try at a history that could not be read; true once it has been.
+    fn retry_read(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.unread.is_some() && self.read_again(&self.folder.clone()) {
+            self.expire(cx);
+            // What was copied meanwhile is not in the file yet.
+            self.changed(cx);
+        }
+        self.unread.is_none()
+    }
+
     /// Writes history.json a second after the last change, off the UI thread.
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if self.unread.is_some() && !self.read_again(&folder()) {
+        if self.unread.is_some() && !self.read_again(&self.folder.clone()) {
             cx.notify();
             return;
         }
@@ -336,12 +358,14 @@ impl History {
             let mut wait = Duration::from_secs(1);
             loop {
                 cx.background_executor().timer(wait).await;
-                let Ok(snapshot) = this.update(cx, |this, _| this.entries.clone()) else {
+                let Ok((folder, snapshot)) =
+                    this.update(cx, |this, _| (this.folder.clone(), this.entries.clone()))
+                else {
                     return;
                 };
                 let result = cx
                     .background_executor()
-                    .spawn(async move { write(&folder(), &snapshot, version) })
+                    .spawn(async move { write(&folder, &snapshot, version) })
                     .await;
                 let Err(error) = result else { return };
                 // Said at the first failure, then retried quietly, ever more slowly.
@@ -795,6 +819,42 @@ mod tests {
         forget_if_lost(&clips).unwrap();
         assert!(load_state(&data).unwrap().known_clips.is_empty());
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn what_was_copied_while_unreadable_is_saved(cx: &mut gpui_kit::TestAppContext) {
+        use crate::safefile::testing;
+        use gpui_kit::AppContext as _;
+        let dir = testing::folder("clips-later");
+        let entry = |text: &str| Entry {
+            text: Some(text.into()),
+            hash: hash('t', text.as_bytes()),
+            time: now(),
+            ..Default::default()
+        };
+        write(&dir, &[entry("before")], 1000).unwrap();
+        let (kept, settings) = Kept::open::<Settings>(dir.join("clipboard.json"));
+        let history = cx.new(|_| History {
+            settings,
+            kept,
+            unread: Some("locked".into()),
+            entries: vec![entry("meanwhile")],
+            ignored: Default::default(),
+            copied: None,
+            // Above what other tests have written.
+            version: 1000,
+            save_task: None,
+            folder: dir.clone(),
+            trimmed: Vec::new(),
+        });
+        cx.update(|cx| history.update(cx, |this, cx| assert!(this.retry_read(cx))));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        let saved = load(&dir).unwrap();
+        let texts: Vec<_> = saved.iter().filter_map(|e| e.text.as_deref()).collect();
+        assert_eq!(texts, ["meanwhile", "before"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

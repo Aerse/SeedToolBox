@@ -121,3 +121,27 @@ fn a_first_start_shows_the_samples(cx: &mut TestAppContext) {
     assert!(text(&path).contains("Collections"));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui_kit::test]
+fn a_save_that_failed_does_not_say_saved(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = testing::folder("api-view-said");
+    let path = dir.join("api.json");
+    fs::write(
+        &path,
+        r#"{"Version":2,"Collections":[{"Name":"c","Requests":[{"Id":"r","Name":"req"}]}]}"#,
+    )
+    .unwrap();
+    let (view, cx) = open(path.clone(), cx);
+    let held = testing::pin(&path);
+    cx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.tabs[this.active].request_id = "r".into();
+            this.tabs[this.active].draft.url = "http://changed".into();
+            this.save(window, cx);
+            assert!(this.status.starts_with("保存失败"), "{}", this.status);
+        })
+    });
+    drop(held);
+    let _ = fs::remove_dir_all(dir);
+}

@@ -213,9 +213,13 @@ impl Notes {
 
     pub fn recover(&mut self, way: Recover, cx: &mut Context<Self>) {
         // Before the list is replaced: sync must not take what is missing as deleted.
-        if !matches!(way, Recover::Retry)
-            && let Err(e) = forget_synced(self.kept.file.path())
-        {
+        // Reading again does that too once the file is no longer the one we knew.
+        let replaced = !matches!(way, Recover::Retry)
+            || matches!(
+                self.kept.file.trouble(),
+                Some(Trouble::Changed | Trouble::Broken(_) | Trouble::Missing)
+            );
+        if replaced && let Err(e) = forget_synced(self.kept.file.path()) {
             return crate::toast::show(format!("同步记录更新失败，没有执行：{e}"), cx);
         }
         match self.kept.recover(way, &self.file) {

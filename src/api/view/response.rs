@@ -151,8 +151,7 @@ impl ApiView {
                 view.update(cx, |this, cx| {
                     if let Some(saved) = super::tree::request_mut(&mut this.data.collections, &id) {
                         saved.examples.push(example);
-                        this.persist();
-                        this.say("已存为示例", cx);
+                        this.persist_then_say("已存为示例", cx);
                     }
                 });
                 true

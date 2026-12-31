@@ -112,8 +112,7 @@ impl ApiView {
             draft.examples = saved.examples.clone();
             *saved = draft;
             let status = format!("已保存「{}」", saved.name);
-            self.persist();
-            return self.say(status, cx);
+            return self.persist_then_say(status, cx);
         }
         let name = if draft.name.is_empty() || draft.name == "新请求" {
             guess_name(&draft.method, &draft.url)
@@ -180,8 +179,7 @@ impl ApiView {
         let status = format!("已保存「{}」", request.name);
         folder.requests.push(request);
         self.load_inputs(window, cx);
-        self.persist();
-        self.say(status, cx);
+        self.persist_then_say(status, cx);
         if self.closing.take() == Some(key) {
             self.drop_tab(key, window, cx);
         }
