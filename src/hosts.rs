@@ -219,7 +219,17 @@ impl Book {
                     format!("{} 格式错误：{error}", path.display())
                 }
             },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let backup = path.with_extension("json.bak");
+                if !backup.try_exists().unwrap_or(true) {
+                    return Self::default();
+                }
+                format!(
+                    "{} 不见了，备份是 {}，改回原名后重启",
+                    path.display(),
+                    backup.display()
+                )
+            }
             Err(error) => format!("无法读取 {}：{error}", path.display()),
         };
         Self {
@@ -315,6 +325,16 @@ mod tests {
         let text = serde_json::to_string(&book).unwrap();
         assert!(text.contains("Snippets") && text.contains("Color"));
         assert_eq!(book.hosts[0].port, 22);
+    }
+
+    #[test]
+    fn a_missing_book_with_a_backup_is_not_a_first_start() {
+        let dir = crate::safefile::testing::folder("book-missing");
+        fs::write(dir.join("terminal.json.bak"), "{}").unwrap();
+        let book = Book::load_from(&dir.join("terminal.json"));
+        assert!(book.broken.is_some());
+        assert!(book.save_to(&dir.join("terminal.json")).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

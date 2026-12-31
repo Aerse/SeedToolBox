@@ -52,6 +52,8 @@ pub struct Shell {
     item_hotkeys: (Vec<(String, String)>, Vec<Option<u32>>),
     /// The settings page lists every hotkey, not only the common ones.
     pub more_hotkeys: bool,
+    /// Backups and restore checks in progress.
+    pub backing_up: u32,
     /// The folded settings section that is open.
     pub unfolded: Option<&'static str>,
     bounds_task: Option<Task<()>>,
@@ -62,6 +64,7 @@ impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let launcher = cx.new(|cx| Launcher::new(window, cx));
         let (sender, mut receiver) = mpsc::unbounded();
+        let quit = sender.clone();
         let (mut tray, error) = Tray::new(sender);
         let current = launcher.read(cx).data.hotkey.clone();
         let status = match (error, tray.set_hotkey(&current)) {
@@ -141,6 +144,7 @@ impl Shell {
             item_hotkeys: Default::default(),
             unfolded: None,
             more_hotkeys: false,
+            backing_up: 0,
             bounds_task: None,
             _subscriptions: subscriptions,
         };
@@ -178,6 +182,23 @@ impl Shell {
                 .launcher
                 .update(cx, |launcher, _| launcher.message = Some(message));
         }
+        // Said at once: the program may have started hidden, and reminders and services
+        // would otherwise just not happen.
+        let unread: Vec<String> = [
+            notes.read(cx).trouble(),
+            clipboard.read(cx).trouble(),
+            shell.reminders.read(cx).trouble(),
+            crate::services::kept().explain(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !unread.is_empty() {
+            win::error_box(&format!(
+                "以下数据现在用不了，对应内容暂时不会保存：\n\n{}\n\n打开对应页面可以重试或从备份恢复。",
+                unread.join("\n")
+            ));
+        }
         shell.tray.set_paused(!clipboard.read(cx).settings.enabled);
         cx.observe(&clipboard, |this, clipboard, cx| {
             this.tray.set_paused(!clipboard.read(cx).settings.enabled);
@@ -186,6 +207,8 @@ impl Shell {
         // Sticky windows cannot open while this one is still being built.
         cx.defer(move |cx| notes.update(cx, |notes, cx| notes.restore(cx)));
         shell.open(Page::Launcher, window, cx);
+        // Last: the install script takes this as a successful start.
+        crate::update::listen(quit);
         shell
     }
 
@@ -219,7 +242,7 @@ impl Shell {
                 let tools = cx.new(|cx| crate::toolbox::Toolbox::new(window, cx));
                 let (page, collapsed) = self.launcher.read(cx).data.toolbox_state();
                 tools.update(cx, |tools, cx| {
-                    tools.restore(page.as_deref(), collapsed, cx)
+                    tools.restore(page.as_deref(), collapsed, window, cx)
                 });
                 cx.observe(&tools, |this, tools, cx| {
                     let (page, collapsed) = tools.read(cx).state();
@@ -245,9 +268,57 @@ impl Shell {
         cx.notify();
     }
 
+    /// What quitting now would cut off or lose.
+    fn busy(&self, cx: &mut Context<Self>) -> Vec<&'static str> {
+        let mut reasons = Vec::new();
+        if crate::record::session::active(cx) {
+            reasons.push("正在录屏");
+        }
+        if crate::record::editor::open_count() > 0 {
+            reasons.push("有还没保存的录屏");
+        }
+        if crate::pin::any(cx) {
+            reasons.push("有钉在屏幕上的截图");
+        }
+        if crate::transfers::active() > 0 {
+            reasons.push("有文件正在传输");
+        }
+        if self.backing_up > 0 {
+            reasons.push("正在备份或检查备份");
+        }
+        if let Some(terminal) = &self.terminal {
+            reasons.extend(terminal.read(cx).busy(cx));
+        }
+        if let Some(tools) = &self.tools {
+            reasons.extend(tools.read(cx).busy(cx));
+        }
+        // Those started automatically come back by themselves.
+        if crate::services::items()
+            .iter()
+            .any(|s| !s.auto_start && crate::services::run(s.id).is_some_and(|r| r.running()))
+        {
+            reasons.push("有手动启动的服务在运行");
+        }
+        if self.sync.read(cx).running {
+            reasons.push("正在同步");
+        }
+        if self.notes.read(cx).failing()
+            || self.reminders.read(cx).failing()
+            || self.clipboard.read(cx).kept.failed.is_some()
+            || crate::services::kept().failed.is_some()
+        {
+            reasons.push("有改动还没保存成功");
+        }
+        reasons
+    }
+
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::Exit => cx.quit(),
+            Command::QuitForUpdate => match self.busy(cx) {
+                reasons if reasons.is_empty() => cx.quit(),
+                reasons => crate::update::refuse(&reasons),
+            },
             Command::Module(id) => self.module(id, window, cx),
             Command::Run(file) => drop(win::start(file, "", "", false)),
             Command::Hotkey(id) if !self.tray.is_main(id) => match self.tray.note_command(id) {
@@ -258,7 +329,7 @@ impl Shell {
             Command::ClipboardQuick => self.quick_paste(cx),
             Command::ClipboardPause => self.clipboard.update(cx, |history, cx| {
                 history.settings.enabled = !history.settings.enabled;
-                history.save_settings(cx);
+                let _ = history.save_settings(cx);
             }),
             Command::NotesPage | Command::Reminders => {
                 self.show_reminders = matches!(command, Command::Reminders);
@@ -320,7 +391,7 @@ impl Shell {
                     win::show(window);
                     self.open(Page::Tools, window, cx);
                     if let Some(tools) = &self.tools {
-                        tools.update(cx, |tools, cx| tools.show(page, cx));
+                        tools.update(cx, |tools, cx| tools.show(page, window, cx));
                     }
                 }
                 return;

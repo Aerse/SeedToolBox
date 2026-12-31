@@ -1,14 +1,21 @@
 //! Claude 工作台: a window of Claude Code terminals, one floating panel per folder.
 
 mod actions;
+mod agent;
 pub mod data;
 mod desk;
 mod panes;
+mod scenes;
+mod sidebar;
 mod view;
+#[cfg(test)]
+mod workbench_test;
 
+use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::safefile::{Backoff, SafeFile};
 use crate::terminal::TerminalView;
 use data::Data;
 
@@ -16,6 +23,10 @@ pub(super) struct Tab {
     pub id: String,
     pub session_id: Option<String>,
     pub shell: bool,
+    /// As in `data::Parked`.
+    pub agent: String,
+    /// The status Claude Code last gave for this tab.
+    pub reported: Option<String>,
     pub view: Entity<TerminalView>,
     /// `view.output` when the tab was last on screen.
     pub seen: u64,
@@ -54,34 +65,22 @@ pub struct Workbench {
     z: Vec<String>,
     /// Ids of restored tabs waiting their turn to start.
     queue: Vec<String>,
+    /// Starts the queued tabs one after another.
+    starter: Option<Task<()>>,
     drag: Option<Drag>,
     area: Bounds<Pixels>,
-    /// What was last written, to save only changes.
+    search: Entity<InputState>,
+    filter: sidebar::Filter,
+    _search: Subscription,
+    file: SafeFile,
+    /// Whether there is a backup to offer while the file cannot be used.
+    backup: bool,
+    /// What the file holds, to save only changes.
     saved: String,
+    /// Why the last save failed.
+    error: Option<String>,
+    retry: Backoff,
     focus: FocusHandle,
-}
-
-/// The toolbox page.
-pub struct Page;
-
-impl Render for Page {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::component::button::{Button, ButtonVariants};
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child("Claude 工作台在单独的窗口里打开")
-            .child(
-                Button::new("open-claude")
-                    .primary()
-                    .label("打开 Claude 工作台")
-                    .on_click(|_, _, cx| open(cx)),
-            )
-    }
 }
 
 pub const TITLE: &str = "Claude 工作台";
@@ -89,9 +88,23 @@ pub const TITLE: &str = "Claude 工作台";
 pub const ARGUMENT: &str = "--workbench";
 pub const MUTEX: &str = "SeedToolBoxRs.Workbench";
 
+/// Whether the workbench is to open with the toolbox, and why that cannot be told.
+/// Only a look: a file that cannot be read is left alone and starts nothing.
+fn wanted(dir: &std::path::Path) -> (bool, Option<String>) {
+    let (file, settings) = data::open(dir);
+    (
+        settings.is_some_and(|d| d.restore_on_startup),
+        file.explain(),
+    )
+}
+
 pub fn restore_if_wanted(cx: &mut App) {
+    let (wanted, trouble) = wanted(&crate::store::data_dir());
+    if let Some(reason) = trouble {
+        crate::toast::show(format!("没有自动打开工作台：{reason}"), cx);
+    }
     // A workbench that is already up stays where it is.
-    if data::load(&crate::store::data_dir()).restore_on_startup && !crate::win::has_window(TITLE) {
+    if wanted && !crate::win::has_window(TITLE) {
         open(cx);
     }
 }
@@ -128,7 +141,8 @@ fn launch() -> std::io::Result<()> {
 
 /// Opens the window in the workbench process.
 pub fn run(cx: &mut App) {
-    let data = data::load(&crate::store::data_dir());
+    let (file, loaded) = data::open(&crate::store::data_dir());
+    let data = loaded.unwrap_or_default();
     let screen = cx
         .primary_display()
         .map_or(size(px(1600.), px(960.)), |d| d.bounds().size);
@@ -164,7 +178,7 @@ pub fn run(cx: &mut App) {
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| Workbench::new(data, window, cx))
+        cx.new(|cx| Workbench::new(file, data, window, cx))
     })
     .detach_and_log_err(cx);
 }

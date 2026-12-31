@@ -493,8 +493,9 @@ impl crate::pagestate::Persist for DiffView {
         // Texts too long to keep are read from their file again.
         for (i, (file, input)) in self.files.iter().zip([&self.left, &self.right]).enumerate() {
             let long = self.large[i].is_some() || input.read(cx).value().len() > MAX_TEXT;
-            if let Some(path) = file.as_ref().filter(|_| long).and_then(|p| p.to_str()) {
-                page.put(&format!("file{i}"), path);
+            match file.as_ref().filter(|_| long).and_then(|p| p.to_str()) {
+                Some(path) => page.put(&format!("file{i}"), path),
+                None => page.forget(&format!("file{i}")),
             }
         }
         for (i, value) in self.flags.iter().enumerate() {

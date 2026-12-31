@@ -666,8 +666,8 @@ impl Overlay {
         };
         let text = colortools::format(color, self.format);
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        if let Err(e) = screen::add_color(color) {
-            eprintln!("保存颜色历史失败: {e}");
+        if screen::add_color(color).is_err() {
+            crate::diag::error("capture", "color-history", crate::diag::Cause::OTHER);
         }
         window.remove_window();
         crate::toast::show(format!("已复制 {text}"), cx);
@@ -969,8 +969,9 @@ fn copy(png: Vec<u8>, window: &Window, cx: &mut App) {
 fn keep(png: Vec<u8>, cx: &App) {
     cx.background_executor()
         .spawn(async move {
-            if let Err(e) = screen::keep(&png) {
-                eprintln!("保存截图记录失败: {e}");
+            match screen::keep(&png) {
+                Ok(_) => crate::diag::ok("capture", "history"),
+                Err(_) => crate::diag::error("capture", "history", crate::diag::Cause::OTHER),
             }
         })
         .detach();
@@ -1047,8 +1048,8 @@ fn open_editor(
     });
     cx.spawn(async move |_| match opened.await {
         Ok(window) => Some(window.0),
-        Err(e) => {
-            eprintln!("打开图片编辑器失败: {e}");
+        Err(_) => {
+            crate::diag::error("capture", "open-editor", crate::diag::Cause::OTHER);
             None
         }
     })

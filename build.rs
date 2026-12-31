@@ -4,6 +4,19 @@
 use std::path::PathBuf;
 
 fn main() {
+    let commit = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+    let commit = commit.as_deref().map_or("unknown", str::trim);
+    println!("cargo:rustc-env=STB_COMMIT={commit}");
+    for file in [".git/HEAD", ".git/logs/HEAD"] {
+        if std::path::Path::new(file).exists() {
+            println!("cargo:rerun-if-changed={file}");
+        }
+    }
     // Icon resource 1 is what the window title bar, the taskbar and Explorer show.
     println!("cargo:rerun-if-changed=assets/app.rc");
     println!("cargo:rerun-if-changed=assets/app.ico");

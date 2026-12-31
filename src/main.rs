@@ -27,6 +27,7 @@ mod convxml;
 mod convxmlout;
 mod convyaml;
 mod datemath;
+mod diag;
 mod dialogs;
 mod diff;
 mod diffview;
@@ -101,6 +102,7 @@ mod qr;
 mod qrview;
 mod radix;
 mod record;
+mod recovery;
 mod regexlab;
 mod regexview;
 mod reminderparse;
@@ -108,6 +110,8 @@ mod reminders;
 mod remote_edit;
 mod rename;
 mod renameview;
+mod restore;
+mod safefile;
 mod schema;
 mod screen;
 mod screenpage;
@@ -147,6 +151,7 @@ mod transfers;
 mod tray;
 mod tunnel;
 mod typegen;
+mod update;
 mod view;
 mod weblink;
 mod wic;
@@ -194,20 +199,43 @@ fn main() {
     if !alone {
         return;
     }
+    diag::init(
+        &store::data_dir(),
+        if workbench { "workbench" } else { "app" },
+    );
+    if workbench && restore::unfinished(&store::data_dir()) {
+        win::alert("备份恢复还没有完成，请先启动 SeedToolBox 主程序");
+        return;
+    }
     // The workbench leaves the shared chores to the toolbox.
     if !workbench {
-        backup::apply_pending();
+        match restore::apply(&store::data_dir(), win::has_window(claude::TITLE)) {
+            restore::Outcome::Nothing | restore::Outcome::Restored { sync_paused: false } => {}
+            restore::Outcome::Restored { sync_paused: true } => win::error_box(
+                "备份已恢复。为避免云端内容立即覆盖它，多设备同步已暂停。\n\n\
+                 确认数据无误后，可在设置里重新开启；开启后云端较新的内容会合并回来。",
+            ),
+            restore::Outcome::Cancelled(why) => {
+                diag::error("restore", "cancelled", diag::Cause::OTHER);
+                win::error_box(&format!("没有恢复备份，现有数据未改动。\n\n{why}"))
+            }
+            restore::Outcome::RolledBack(why) => {
+                diag::error("restore", "rolled-back", diag::Cause::OTHER);
+                win::error_box(&format!("恢复备份失败，现有数据已还原。\n\n{why}"))
+            }
+            // Nothing is loaded, so nothing writes over what could not be put back.
+            restore::Outcome::Broken(why) => {
+                diag::error("restore", "broken", diag::Cause::OTHER);
+                return win::alert(&why);
+            }
+        }
         // A debug build must not take over the entry of the installed exe.
         if !cfg!(debug_assertions) {
             win::refresh_autostart();
         }
         // Before anything reads the files sync downloaded new versions of.
         let _ = sync::service::KEPT.set(sync::files::apply_pending(&store::data_dir()));
-        std::thread::spawn(|| {
-            if let Err(error) = backup::daily() {
-                eprintln!("自动备份失败：{error}");
-            }
-        });
+        backup::run_daily();
     }
     let background = std::env::args().any(|a| a == "--background");
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);

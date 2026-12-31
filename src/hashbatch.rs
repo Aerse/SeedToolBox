@@ -45,6 +45,10 @@ pub struct HashBatch {
 }
 
 impl HashBatch {
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             folder: cx.new(|cx| InputState::new(window, cx)),

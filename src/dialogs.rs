@@ -91,6 +91,29 @@ pub fn list(title: &'static str, lines: Vec<String>, window: &mut Window, cx: &m
     });
 }
 
+/// Lines to read through before `ok` acts on them.
+pub fn report(
+    title: &'static str,
+    lines: Vec<String>,
+    ok: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    yes: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let yes = Rc::new(yes);
+    window.open_dialog(cx, move |dialog, _, _| {
+        let yes = yes.clone();
+        dialog
+            .title(title)
+            .w(px(560.))
+            .children(lines.iter().map(|l| div().text_xs().child(l.clone())))
+            .footer(footer(ok, move |window, cx| {
+                window.close_dialog(cx);
+                yes(window, cx);
+            }))
+    });
+}
+
 /// 覆盖 / 跳过 / 全部取消 for one existing file. `answer` gets (overwrite, same for the rest);
 /// cancelling or closing calls nothing.
 pub fn conflict(

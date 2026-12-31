@@ -842,6 +842,8 @@ impl TerminalView {
         self.pending = false;
         self.status = None;
         self.exited = false;
+        // None until the new process is there, so a failed start can be told apart.
+        self.pid.set(None);
         if let Some(launch) = &self.custom
             && !launch.folder.is_dir()
         {

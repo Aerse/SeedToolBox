@@ -209,6 +209,17 @@ pub fn error_box(message: &str) {
     });
 }
 
+/// [`error_box`] that waits for the answer, for when the program is closing.
+pub fn alert(message: &str) {
+    let text = HSTRING::from(message);
+    // On its own thread: a message loop here would run the app's tasks while it is shutting down.
+    let shown = std::thread::spawn(move || {
+        // SAFETY: both strings outlive the call.
+        unsafe { MessageBoxW(None, &text, w!("SeedToolBox"), MB_ICONERROR | MB_TOPMOST) };
+    });
+    let _ = shown.join();
+}
+
 /// Points an existing autostart entry at this exe, in case the folder was moved.
 pub fn refresh_autostart() {
     if autostart_enabled()
@@ -265,6 +276,63 @@ pub fn single_instance(mutex: &str, title: &str) -> bool {
         }
     }
     true
+}
+
+/// Whether any of `parents` has started a process that is still there.
+pub fn any_has_child(parents: &[u32]) -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    if parents.is_empty() {
+        return false;
+    }
+    // SAFETY: the snapshot is closed below; the entry has its size set.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more && !found {
+            found = parents.contains(&entry.th32ParentProcessID);
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snapshot);
+        found
+    }
+}
+
+/// The memory in use and the number of threads of process `id`.
+pub fn process_usage(id: u32) -> Option<(u64, u32)> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let memory = crate::processes::list()
+        .into_iter()
+        .find(|row| row.pid == id)?
+        .memory;
+    // SAFETY: the snapshot is closed below; the entry has its size set.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut threads = None;
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more && threads.is_none() {
+            threads = (entry.th32ProcessID == id).then_some(entry.cntThreads);
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snapshot);
+        Some((memory, threads?))
+    }
 }
 
 fn find_titled(title: &str) -> Option<HWND> {

@@ -1,12 +1,15 @@
 //! Settings page: autostart, size lock, main hotkey, data and about.
 
+use std::path::PathBuf;
+
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::diag;
 use crate::shell::Shell;
-use crate::{backup, dialogs, store, win};
+use crate::{backup, dialogs, restore, store, win};
 
 /// "Ctrl+Alt+N" from a key press; None while only modifiers are down.
 pub fn hotkey_text(key: &str, modifiers: &Modifiers) -> Option<String> {
@@ -159,11 +162,12 @@ impl Shell {
         }
         if slot >= 4 {
             let (id, _) = crate::modules::HOTKEYS[slot - 4];
-            let mut map = crate::modules::hotkeys();
-            let old = map.get(id).cloned().unwrap_or_default();
+            let old = crate::modules::hotkeys()
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
             self.status = if self.tray.set_module_hotkey(id, &text) {
-                map.insert(id.into(), text);
-                crate::modules::save_hotkeys(&map)
+                crate::modules::set_hotkey(id, text)
                     .err()
                     .unwrap_or_else(|| "快捷键已更新".into())
             } else {
@@ -176,15 +180,23 @@ impl Shell {
         if slot == 3 {
             let old = self.clipboard.read(cx).settings.hotkey.clone();
             self.status = if self.tray.set_clipboard_hotkey(&text) {
-                self.clipboard.update(cx, |history, cx| {
-                    history.settings.hotkey = text;
-                    history.save_settings(cx);
-                });
-                "快捷键已更新".into()
+                self.clipboard
+                    .update(cx, |history, cx| {
+                        history.settings.hotkey = text;
+                        history.save_settings(cx)
+                    })
+                    .err()
+                    .unwrap_or_else(|| "快捷键已更新".into())
             } else {
                 self.tray.set_clipboard_hotkey(&old);
                 format!("{text} 无法注册（已被占用或写法不对），未更改")
             };
+            cx.notify();
+            return;
+        }
+        // These two are kept in notes.json.
+        if self.notes.read(cx).locked() {
+            self.status = self.notes.read(cx).trouble().unwrap_or_default();
             cx.notify();
             return;
         }
@@ -276,18 +288,43 @@ impl Shell {
                     cx.notify();
                 })),
         );
+        let backed = backup::status();
         let data =
             section("数据")
-                .child(
+                .child(div().text_xs().child(
+                    "启动项和设置保存在程序目录的 Data 文件夹，每天自动备份到 \
+                     Data\\Backups，保留最近 7 份",
+                ))
+                .child(div().text_xs().child(
+                    "备份不含剪贴板历史、日志和备份目录；每日备份还不含截图、hosts 与环境变量备份、\
+                     终端记录等，不是全量备份",
+                ))
+                .child(div().text_xs().child(match &backed.last {
+                    Some(time) => format!("最近一次自动备份：{time}"),
+                    None => "还没有自动备份".into(),
+                }))
+                .children(backed.error.map(|error| {
+                    let retry = backed.retry.unwrap_or_default();
                     div()
                         .text_xs()
-                        .child("启动项和设置保存在程序目录的 Data 文件夹，每天自动备份一次"),
-                )
+                        .text_color(rgb(0xb45309))
+                        .child(format!("自动备份失败：{error}。{retry} 重试"))
+                }))
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_2()
+                        .child(Button::new("backup-now").label("立即备份").on_click(
+                            cx.listener(|this, _, _, cx| this.back_up(backup::manual_path(), cx)),
+                        ))
+                        .child(Button::new("backups").label("打开备份文件夹").on_click(
+                            |_, _, _| {
+                                let dir = store::data_dir().join("Backups");
+                                let _ = std::fs::create_dir_all(&dir);
+                                drop(win::start(&dir.display().to_string(), "", "", false));
+                            },
+                        ))
                         .child(
                             Button::new("backup")
                                 .label("备份数据…")
@@ -325,7 +362,9 @@ impl Shell {
                                 .label(name)
                                 .checked(shown)
                                 .on_click(cx.listener(move |_, checked: &bool, _, cx| {
-                                    crate::toolbox::set_shown(id, *checked);
+                                    if let Err(e) = crate::toolbox::set_shown(id, *checked) {
+                                        crate::toast::show(e, cx);
+                                    }
                                     cx.notify();
                                 }))
                         }),
@@ -333,14 +372,42 @@ impl Shell {
             );
         let about = section("关于").child(div().text_xs().child(format!(
             "SeedToolBox {}　github.com/Aerse/SeedToolBox",
-            env!("CARGO_PKG_VERSION")
+            diag::version()
         )));
+        let failing = diag::failing();
+        let trouble =
+            section("诊断与维护")
+                .child(div().text_xs().child(
+                    "只记录时间、版本、模块和错误类别，不记录内容和路径，也不联网。\
+                 工作台进程的记录在单独的日志里，导出时一并带上",
+                ))
+                .child(div().text_xs().child(match failing.len() {
+                    0 => "本次运行没有未恢复的问题".to_string(),
+                    n => format!("有 {n} 个问题还没恢复：{}", failing.join("；")),
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(Button::new("diag-view").label("查看诊断报告…").on_click(
+                            cx.listener(|this, _, window, cx| this.show_report(window, cx)),
+                        ))
+                        .child(Button::new("diag-logs").label("打开日志文件夹").on_click(
+                            |_, _, _| {
+                                let dir = store::data_dir().join("Logs");
+                                let _ = std::fs::create_dir_all(&dir);
+                                drop(win::start(&dir.display().to_string(), "", "", false));
+                            },
+                        )),
+                );
         let screens = self.screens.clone().into_any_element();
         let sync = crate::sync::ui::view(&self.sync, cx).into_any_element();
         let folds = [
             ("显示的工具", tools.into_any_element()),
             ("截图与录屏", screens),
             ("多设备同步", sync),
+            ("诊断与维护", trouble.into_any_element()),
             (
                 "数据与关于",
                 div()
@@ -401,6 +468,52 @@ impl Shell {
             .when(open, |d| d.child(body))
     }
 
+    /// Collects the report off the UI thread and shows it before anything is written.
+    fn show_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let failing = diag::failing();
+        let last = backup::status().last;
+        let made = cx
+            .background_executor()
+            .spawn(async move { diag::report(&store::data_dir(), last.as_deref(), &failing) });
+        cx.spawn_in(window, async move |this, cx| {
+            let report = made.await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                let page = cx.entity();
+                let lines = report.lines().map(str::to_string).collect();
+                crate::dialogs::report(
+                    "诊断报告",
+                    lines,
+                    "导出…",
+                    window,
+                    cx,
+                    move |_, cx| {
+                        page.update(cx, |this, cx| this.export_report(report.clone(), cx));
+                    },
+                );
+            });
+        })
+        .detach();
+    }
+
+    fn export_report(&mut self, report: String, cx: &mut Context<Self>) {
+        let name = format!("SeedToolBox诊断_{}.txt", backup::stamp());
+        let chosen = cx.prompt_for_new_path(&store::data_dir().join("Logs"), Some(&name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let status = match std::fs::write(&path, report) {
+                Ok(()) => format!("已导出到 {}", path.display()),
+                Err(error) => format!("导出失败：{error}"),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.status = status;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn choose_backup(&mut self, cx: &mut Context<Self>) {
         let name = format!("SeedToolBox备份_{}.zip", backup::stamp());
         let chosen = cx.prompt_for_new_path(&store::data_dir().join("Backups"), Some(&name));
@@ -408,11 +521,32 @@ impl Shell {
             let Ok(Ok(Some(path))) = chosen.await else {
                 return;
             };
-            let status = match backup::create(&path) {
-                Ok(()) => format!("已备份到 {}", path.display()),
-                Err(error) => format!("备份失败：{error}"),
+            let _ = this.update(cx, |this, cx| this.back_up(path, cx));
+        })
+        .detach();
+    }
+
+    fn back_up(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.status = "正在备份…".into();
+        cx.notify();
+        self.backing_up += 1;
+        let to = path.clone();
+        let made = cx
+            .background_executor()
+            .spawn(async move { backup::create(&to) });
+        cx.spawn(async move |this, cx| {
+            let status = match made.await {
+                Ok(()) => {
+                    diag::ok("backup", "manual");
+                    format!("已备份到 {}", path.display())
+                }
+                Err(error) => {
+                    diag::error("backup", "manual", diag::Cause::of(&error));
+                    format!("备份失败：{error:#}")
+                }
             };
             let _ = this.update(cx, |this, cx| {
+                this.backing_up -= 1;
                 this.status = status;
                 cx.notify();
             });
@@ -432,9 +566,11 @@ impl Shell {
             };
             let _ = this.update_in(cx, |_, window, cx| {
                 let view = cx.entity();
-                let text = "恢复后当前的启动项和设置会被备份中的内容替换，程序将自动重启。\
-                            当前数据会先另存一份到 Data\\Backups。是否继续？";
-                dialogs::confirm(text.into(), window, cx, move |_, cx| {
+                let text = "备份里的文件会替换现在的同名文件，备份里没有的保持不变。\
+                            剪贴板历史、日志和备份目录本身不在备份中。\
+                            当前数据会先另存一份到 Data\\Backups，多设备同步会暂停，\
+                            程序将自动重启。是否继续？";
+                dialogs::confirm_danger(text.into(), window, cx, move |_, cx| {
                     view.update(cx, |this, cx| {
                         // The workbench would save its old data over the restored file.
                         if win::has_window(crate::claude::TITLE) {
@@ -442,15 +578,32 @@ impl Shell {
                             cx.notify();
                             return;
                         }
-                        match backup::stage_restore(&path) {
-                            Ok(()) => win::restart(cx),
-                            Err(error) => {
-                                this.status = format!("恢复失败：{error}");
-                                cx.notify();
-                            }
-                        }
+                        this.stage_restore(path.clone(), cx);
                     });
                 });
+            });
+        })
+        .detach();
+    }
+
+    fn stage_restore(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.status = "正在检查备份…".into();
+        self.backing_up += 1;
+        cx.notify();
+        let staged = cx
+            .background_executor()
+            .spawn(async move { restore::stage(&store::data_dir(), &path) });
+        cx.spawn(async move |this, cx| {
+            let result = staged.await;
+            let _ = this.update(cx, |this, cx| {
+                this.backing_up -= 1;
+                match result {
+                    Ok(()) => win::restart(cx),
+                    Err(error) => {
+                        this.status = format!("恢复失败：{error:#}");
+                        cx.notify();
+                    }
+                }
             });
         })
         .detach();

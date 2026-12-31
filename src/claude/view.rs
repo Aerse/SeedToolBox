@@ -1,5 +1,6 @@
 //! The window: folder list on the left, floating terminal windows on the right.
 
+use super::agent::{Agent, State};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
@@ -9,7 +10,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::data::{self, Folder};
+use super::desk::Layout;
 use super::{Drag, Pane, Tab, Workbench};
+use crate::recovery::{self, Recover};
 
 const ACCENT: u32 = 0x3b82f6;
 const DIM: u32 = 0x9ca3af;
@@ -18,7 +21,7 @@ const LINE: u32 = 0xe5e5e5;
 type Act = fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>);
 
 /// A menu item calling `act` with `key`.
-fn item(
+pub(super) fn item(
     menu: PopupMenu,
     this: &WeakEntity<Workbench>,
     label: &'static str,
@@ -32,133 +35,86 @@ fn item(
 }
 
 impl Workbench {
-    fn explore(&mut self, folder: &str, _: &mut Window, _: &mut Context<Self>) {
+    pub(super) fn explore(&mut self, folder: &str, _: &mut Window, _: &mut Context<Self>) {
         if let Some(f) = self.folder(folder) {
             drop(crate::win::start(&f.path, "", "", false));
         }
     }
 
-    fn new_claude(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(folder, None, false, window, cx);
-    }
-
-    fn new_shell(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(folder, None, true, window, cx);
-    }
-
-    fn copy_command(&mut self, folder: &str, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_in_orca(&mut self, folder: &str, _: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.folder(folder) else {
             return;
         };
-        let command = if f.command.is_empty() {
-            &self.data.default_command
-        } else {
-            &f.command
+        let path = std::path::PathBuf::from(&f.path);
+        cx.spawn(async move |_, cx| {
+            let shown = cx
+                .background_executor()
+                .spawn(async move { crate::orca::show_project(&path) })
+                .await;
+            // Orca is brought to the front either way.
+            crate::orca::open();
+            if !shown {
+                cx.update(|cx| {
+                    crate::toast::show(
+                        "没能定位到项目：请确认 Orca 已启动，并且添加过这个文件夹",
+                        cx,
+                    )
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn new_claude(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_agent(folder, Agent::Claude, window, cx);
+    }
+
+    pub(super) fn new_codex(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_agent(folder, Agent::Codex, window, cx);
+    }
+
+    pub(super) fn new_pi(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_agent(folder, Agent::Pi, window, cx);
+    }
+
+    pub(super) fn new_dsh(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_agent(folder, Agent::Dsh, window, cx);
+    }
+
+    pub(super) fn new_shell(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(folder, None, true, window, cx);
+    }
+
+    pub(super) fn copy_command(&mut self, folder: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = self.folder(folder) else {
+            return;
         };
-        let line = data::copy_line(&self.data.shell, &f.path, command);
+        let agent = Agent::parse(&f.agent).unwrap_or(Agent::Claude);
+        let command = data::base_command(&self.data, f, agent);
+        let line = data::copy_line(&self.data.shell, &f.path, &command);
         cx.write_to_clipboard(ClipboardItem::new_string(line));
         crate::toast::show("已复制启动命令", cx);
     }
 
-    fn folder_row(&self, folder: &Folder, cx: &mut Context<Self>) -> AnyElement {
-        let id = folder.id.clone();
-        let running = self
-            .panes
-            .iter()
-            .any(|p| p.folder == id && p.tabs.iter().any(|t| !t.view.read(cx).exited));
-        let active = self.z.last() == Some(&id);
-        let (this, key) = (cx.weak_entity(), id.clone());
-        div()
-            .id(SharedString::from(format!("folder-{id}")))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .cursor_pointer()
-            .hover(|d| d.bg(rgb(crate::style::HOVER)))
-            .when(active, |d| d.bg(rgb(crate::style::ACCENT_SOFT)))
-            .child(
-                div()
-                    .flex_none()
-                    .size_2()
-                    .rounded_full()
-                    .bg(rgb(if running { 0x22c55e } else { 0xd1d1d1 })),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .child(div().text_sm().truncate().child(folder.title()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(DIM))
-                            .truncate()
-                            .child(folder.path.clone()),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.show(&id, window, cx)))
-            .context_menu(move |menu, _, _| {
-                let menu = item(menu, &this, "新建 Claude 页签", &key, Self::new_claude);
-                let menu = item(menu, &this, "新建终端页签", &key, Self::new_shell);
-                let menu = item(menu, &this, "在资源管理器中打开", &key, Self::explore);
-                let menu = item(menu, &this, "复制启动命令", &key, Self::copy_command);
-                let menu = item(menu, &this, "编辑…", &key, Self::edit);
-                item(menu, &this, "删除", &key, Self::ask_delete)
-            })
-            .into_any_element()
+    fn kind_name(tab: &Tab) -> &'static str {
+        match Agent::parse(&tab.agent) {
+            _ if tab.shell => "终端",
+            Some(agent) => agent.title(),
+            None => "未知智能体",
+        }
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let folders: Vec<_> = self
-            .data
-            .folders
-            .iter()
-            .map(|f| self.folder_row(f, cx))
-            .collect();
-        let hint = if folders.is_empty() {
-            "还没有文件夹，点上面的「添加文件夹」。"
-        } else {
-            "单击：打开或切到它的窗口\n右键：新页签、编辑、删除\n也可以把文件夹直接拖进来"
-        };
-        div()
-            .flex_none()
-            .w(px(self.data.sidebar_width.max(140.) as f32))
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .p_2()
-                    .child(
-                        Button::new("add").primary().label("+ 添加文件夹").on_click(
-                            cx.listener(|this, _, window, cx| this.pick_folder(window, cx)),
-                        ),
-                    )
-                    .child(
-                        Button::new("settings")
-                            .ghost()
-                            .label("⚙")
-                            .on_click(cx.listener(|this, _, window, cx| this.settings(window, cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .id("folders")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(folders),
-            )
-            .child(div().p_2().text_xs().text_color(rgb(DIM)).child(hint))
+    /// What the agent in `tab` is doing; a plain terminal has no such thing.
+    pub(super) fn state(tab: &Tab, cx: &App) -> Option<State> {
+        let view = tab.view.read(cx);
+        let started = view.pid.get().is_some();
+        (!tab.shell).then(|| State::of(view.pending, view.exited, started, tab.reported.as_deref()))
     }
 
     fn tab_title(pane: &Pane, index: usize) -> String {
-        let shell = pane.tabs[index].shell;
-        let name = if shell { "终端" } else { "Claude" };
-        let same = |t: &&Tab| t.shell == shell;
+        let tab = &pane.tabs[index];
+        let name = Self::kind_name(tab);
+        let same = |t: &&Tab| Self::kind_name(t) == name;
         if pane.tabs.iter().filter(same).count() < 2 {
             return name.to_string();
         }
@@ -219,17 +175,20 @@ impl Workbench {
         else {
             return;
         };
-        let shell = self
-            .panes
-            .iter()
-            .flat_map(|p| &p.tabs)
-            .any(|t| t.id == tab && t.shell);
+        let mut tabs = self.panes.iter().flat_map(|p| &p.tabs);
+        let Some((shell, agent)) = tabs
+            .find(|t| t.id == tab)
+            .map(|t| (t.shell, Agent::parse(&t.agent)))
+        else {
+            return;
+        };
         let tab = tab.to_string();
         if shell || !running {
             return self.drop_tabs(&folder, |id| id != tab, window, cx);
         }
         let this = cx.entity();
-        let text = format!("关闭「{name}」？Claude 会结束，对话记录还在，可以用 /resume 找回。");
+        let after = agent.map_or("", Agent::on_close);
+        let text = format!("关闭「{name}」？里面的智能体会结束。{after}");
         crate::dialogs::confirm(text, window, cx, move |window, cx| {
             this.update(cx, |this, cx| {
                 this.drop_tabs(&folder, |id| id != tab, window, cx)
@@ -264,7 +223,14 @@ impl Workbench {
         let tab = &pane.tabs[index];
         let active = index == pane.active;
         let unread = !active && tab.view.read(cx).output > tab.seen;
-        let session = tab.session_id.clone();
+        let state = Self::state(tab, cx);
+        let hint = match (state, &tab.session_id) {
+            (Some(state), Some(session)) => Some(format!("{} · 会话 {session}", state.label())),
+            (Some(state), None) => Some(state.label().to_string()),
+            (None, _) => None,
+        };
+        // Only what needs a look is written out.
+        let note = state.filter(|s| matches!(s, State::Waiting | State::Exited | State::Failed));
         let (folder, id) = (pane.folder.clone(), tab.id.clone());
         let (this, key, close, middle) = (cx.weak_entity(), id.clone(), id.clone(), id.clone());
         div()
@@ -281,6 +247,10 @@ impl Workbench {
                 d.child(div().size_2().rounded_full().bg(rgb(ACCENT)))
             })
             .child(Self::tab_title(pane, index))
+            .when_some(note, |d, state| {
+                let color = if state == State::Exited { DIM } else { ACCENT };
+                d.child(div().text_color(rgb(color)).child(state.label()))
+            })
             .child(
                 div()
                     .id(SharedString::from(format!("x-{id}")))
@@ -291,10 +261,8 @@ impl Workbench {
                         this.ask_close_tab(&close, window, cx)
                     })),
             )
-            .when_some(session, |d, session| {
-                d.tooltip(move |window, cx| {
-                    Tooltip::new(format!("会话 {session}")).build(window, cx)
-                })
+            .when_some(hint, |d, hint| {
+                d.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -352,6 +320,9 @@ impl Workbench {
             .children(chips)
             .child(small("new").label("+").dropdown_menu(move |menu, _, _| {
                 let menu = item(menu, &this, "Claude 新会话", &key, Self::new_claude);
+                let menu = item(menu, &this, "Codex 新会话", &key, Self::new_codex);
+                let menu = item(menu, &this, "Pi 新会话", &key, Self::new_pi);
+                let menu = item(menu, &this, "DSH（网页版）", &key, Self::new_dsh);
                 item(menu, &this, "终端", &key, Self::new_shell)
             }))
             .child(div().flex_1())
@@ -566,8 +537,26 @@ impl Workbench {
         )
         .absolute()
         .size_full();
+        let layouts = [
+            ("2x2", "2×2", Layout::Grid(2, 2)),
+            ("3x2", "3×2", Layout::Grid(3, 2)),
+            ("3x3", "3×3", Layout::Grid(3, 3)),
+            ("main", "主次", Layout::Main),
+        ]
+        .map(|(id, label, layout)| {
+            Button::new(id)
+                .small()
+                .ghost()
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_layout(layout);
+                    cx.notify();
+                }))
+        });
+        let waiting = self.queue.len();
         let toolbar = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .p_1()
@@ -589,6 +578,8 @@ impl Workbench {
                         cx.notify();
                     })),
             )
+            .children(layouts)
+            .child(self.scene_button(cx))
             .child(
                 div()
                     .id("auto")
@@ -605,7 +596,17 @@ impl Workbench {
                     .tooltip(|window, cx| {
                         Tooltip::new("打开、关闭或最小化窗口时自动平铺").build(window, cx)
                     }),
-            );
+            )
+            .when(waiting > 0, |d| {
+                d.child(
+                    Button::new("cancel-start")
+                        .small()
+                        .label(format!("取消启动剩余 {waiting} 个"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.cancel_starting(window, cx)),
+                        ),
+                )
+            });
         let empty = panels.is_empty();
         div()
             .flex_1()
@@ -629,7 +630,7 @@ impl Workbench {
                                 .items_center()
                                 .justify_center()
                                 .text_color(rgb(DIM))
-                                .child("在左边点一个文件夹，就在那里启动 Claude Code"),
+                                .child("在左边点一个文件夹，就在那里启动它的智能体（默认 Claude Code）"),
                         )
                     })
                     .children(panels),
@@ -637,8 +638,26 @@ impl Workbench {
     }
 }
 
+impl Workbench {
+    fn recover(&mut self, way: Recover, window: &mut Window, cx: &mut Context<Self>) {
+        match way {
+            Recover::Retry => self.reload(window, cx),
+            Recover::Backup => self.restore_backup(window, cx),
+            Recover::Empty => self.start_over(window, cx),
+        }
+    }
+}
+
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let banner = recovery::bar(
+            &self.file,
+            self.backup,
+            false,
+            self.error.as_deref(),
+            cx,
+            Self::recover,
+        );
         let desk = self.desk(cx);
         let split = div()
             .id("split")
@@ -655,6 +674,7 @@ impl Render for Workbench {
             .track_focus(&self.focus)
             .size_full()
             .flex()
+            .flex_col()
             .text_color(rgb(crate::style::TEXT))
             .bg(rgb(crate::style::CANVAS))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -662,9 +682,16 @@ impl Render for Workbench {
                     this.add_path(path.clone(), window, cx);
                 }
             }))
-            .child(self.sidebar(cx))
-            .child(split)
-            .child(desk)
+            .children(banner)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.sidebar(cx))
+                    .child(split)
+                    .child(desk),
+            )
             .child(Self::drag_listener(cx))
     }
 }

@@ -18,6 +18,8 @@ pub enum Command {
     ClipboardQuick,
     ClipboardPause,
     Exit,
+    /// `scripts/install.ps1` wants to replace the program.
+    QuitForUpdate,
     /// A command of `modules`.
     Module(&'static str),
     Hotkey(u32),

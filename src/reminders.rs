@@ -10,8 +10,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
+use crate::recovery::Recover;
 use crate::reminderparse::{self as parser, Parsed, Repeat};
-use crate::{store, win};
+use crate::safefile::Trouble;
+use crate::store::{self, Kept};
+use crate::win;
 
 const HINT: &str = "到点在屏幕右下角弹出提醒；也可以直接在启动器里输入，如「10分钟后 喝水」";
 const EXAMPLES: &str = "例：25分钟后 休息一下　1小时30分后 开会　下午3点半 打电话　明天9点 交报告　周五 18:00 写周报　5月20日 纪念日　每天 8:30 打卡　工作日 9点 站会";
@@ -97,12 +100,15 @@ fn take_due(items: &mut Vec<Item>, at: NaiveDateTime) -> Vec<(Item, NaiveDateTim
 
 pub struct Reminders {
     file: File,
+    kept: Kept,
+    retry: Option<Task<()>>,
     input: Entity<InputState>,
     message: Option<String>,
     popups: Vec<(usize, AnyWindowHandle)>,
     minute: i64,
     _timer: Task<()>,
     _input: Subscription,
+    _quit: Subscription,
 }
 
 struct Shared(Entity<Reminders>);
@@ -116,17 +122,23 @@ pub fn init(window: &mut Window, cx: &mut App) -> Entity<Reminders> {
     reminders
 }
 
-pub fn add(parsed: Parsed, cx: &mut App) {
+/// An error when the reminder was not added, or is not on disk yet.
+pub fn add(parsed: Parsed, cx: &mut App) -> Result<(), String> {
     let Some(shared) = cx.try_global::<Shared>() else {
-        return;
+        return Err("提醒功能没有启动".into());
     };
     let reminders = shared.0.clone();
     reminders.update(cx, |this, cx| {
         this.push(Item::new(parsed.text, parsed.due, parsed.repeat), cx)
-    });
+    })
 }
 
 impl Reminders {
+    /// Whether the latest changes are not on disk.
+    pub fn failing(&self) -> bool {
+        self.kept.failed.is_some()
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入时间和内容，如「10分钟后 喝水」")
@@ -151,8 +163,25 @@ impl Reminders {
                 startup = false;
             }
         });
+        Self::open(Kept::json("reminders"), input, subscription, timer, cx)
+    }
+
+    fn open(
+        (kept, file): (Kept, File),
+        input: Entity<InputState>,
+        subscription: Subscription,
+        timer: Task<()>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let quit = cx.on_app_quit(|this: &mut Self, _| {
+            this.kept.close(&this.file, false);
+            async {}
+        });
         Self {
-            file: store::load_json("reminders"),
+            file,
+            kept,
+            retry: None,
+            _quit: quit,
             input,
             message: None,
             popups: Vec::new(),
@@ -163,15 +192,55 @@ impl Reminders {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = store::save_json("reminders", &self.file) {
-            self.message = Some(format!("保存提醒失败：{e}"));
+        if !self.kept.save(&self.file) && self.kept.retrying() {
+            self.retry = Some(store::retry_until(cx, |this: &mut Self, cx| {
+                if this.kept.retry_due() && this.kept.save(&this.file) {
+                    cx.notify();
+                }
+                !this.kept.retrying()
+            }));
         }
         cx.notify();
     }
 
-    fn push(&mut self, item: Item, cx: &mut Context<Self>) {
+    fn push(&mut self, item: Item, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.kept.locked() {
+            return Err(self.kept.explain().unwrap_or_default());
+        }
         self.file.items.push(item);
         self.save(cx);
+        match &self.kept.failed {
+            None => Ok(()),
+            Some(e) => Err(format!("还没有保存到磁盘：{e}")),
+        }
+    }
+
+    /// Why the list cannot be used, in words.
+    pub fn trouble(&self) -> Option<String> {
+        self.kept.explain()
+    }
+
+    /// Another program may only be holding the file for a moment.
+    fn reread(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.kept.file.trouble(), Some(Trouble::Unreadable(_))) {
+            return;
+        }
+        let (kept, file) = Kept::open(self.kept.file.path().to_path_buf());
+        if !kept.locked() {
+            (self.kept, self.file) = (kept, file);
+            cx.notify();
+        }
+    }
+
+    fn recover(&mut self, way: Recover, cx: &mut Context<Self>) {
+        match self.kept.recover(way, &self.file) {
+            Ok(file) => {
+                self.file = file;
+                self.message = None;
+            }
+            Err(e) => self.message = Some(e),
+        }
+        cx.notify();
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -184,13 +253,23 @@ impl Reminders {
             p.text,
             parser::due_text(p.due, p.repeat, at)
         );
-        self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.message = Some(message);
-        self.push(Item::new(p.text, p.due, p.repeat), cx);
+        let pushed = self.push(Item::new(p.text, p.due, p.repeat), cx);
+        if !self.kept.locked() {
+            self.input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.message = Some(match pushed {
+            Ok(()) => message,
+            Err(e) => format!("没有添加成功：{e}"),
+        });
     }
 
     fn check(&mut self, startup: bool, cx: &mut Context<Self>) {
+        // A list that could not be read may be out of date and would ring twice.
+        if self.kept.locked() {
+            self.reread(cx);
+            return;
+        }
         let at = now();
         let due = take_due(&mut self.file.items, at);
         // The list shows how long is left, which changes each minute.
@@ -291,6 +370,9 @@ impl Reminders {
                             .ghost()
                             .small()
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.kept.locked() {
+                                    return;
+                                }
                                 this.file.items.retain(|i| i.id != id);
                                 this.save(cx);
                             })),
@@ -315,12 +397,16 @@ impl Render for Reminders {
         };
         let list = self.list(cx);
         let gray = rgb(crate::style::MUTED);
+        let bar = self
+            .kept
+            .bar(cx, |this: &mut Self, way, _, cx| this.recover(way, cx));
         div()
             .size_full()
             .flex()
             .flex_col()
             .gap_2()
             .p_3()
+            .children(bar)
             .child(div().text_xs().text_color(gray).child(HINT))
             .child(
                 div()
@@ -371,7 +457,17 @@ impl Render for Popup {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let due = now() + TimeDelta::minutes(minutes);
                         let item = Item::new(this.text.clone(), due, Repeat::None);
-                        this.reminders.update(cx, |all, cx| all.push(item, cx));
+                        let added = this.reminders.update(cx, |all, cx| {
+                            let added = all.push(item, cx);
+                            added.map_err(|e| (e, all.kept.locked()))
+                        });
+                        // The popup stays if the reminder could not be taken at all.
+                        if let Err((error, locked)) = added {
+                            crate::toast::show(error, cx);
+                            if locked {
+                                return;
+                            }
+                        }
                         window.remove_window();
                     }))
             })
@@ -432,3 +528,7 @@ mod tests {
         assert_eq!(left, ["2026-03-03T08:00:00", "2026-03-02T09:00:01"]);
     }
 }
+
+#[cfg(test)]
+#[path = "reminders_test.rs"]
+mod file_tests;

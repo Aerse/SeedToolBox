@@ -1,6 +1,8 @@
 //! `api.json`, readable and writable by both this program and the C# one.
 
-use std::path::Path;
+use std::path::PathBuf;
+
+use crate::safefile::SafeFile;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -368,15 +370,21 @@ fn protect(value: &str) -> String {
     format!("{PREFIX}{}", crate::hosts::protect(value))
 }
 
+/// What cannot be decrypted here (another Windows account) stays as it is, so that saving
+/// does not lose it.
 fn reveal(value: &str) -> String {
-    match value.strip_prefix(PREFIX) {
-        Some(stored) => crate::hosts::reveal(stored),
-        None => value.into(),
+    let Some(stored) = value.strip_prefix(PREFIX) else {
+        return value.into();
+    };
+    let plain = crate::hosts::reveal(stored);
+    match plain.is_empty() && !stored.is_empty() {
+        true => value.into(),
+        false => plain,
     }
 }
 
 /// Applies `convert` to auth fields anywhere and to secret or credential rows.
-fn secrets(value: &mut Value, convert: fn(&str) -> String) {
+fn secrets(value: &mut Value, convert: &dyn Fn(&str) -> String) {
     let apply = |value: Option<&mut Value>| {
         if let Some(Value::String(s)) = value {
             *s = convert(s);
@@ -488,36 +496,61 @@ pub fn parse(json: &str) -> Result<Data, String> {
     if root["Version"].as_u64().unwrap_or(0) < 2 {
         migrate(&mut root);
     }
-    secrets(&mut root, reveal);
+    secrets(&mut root, &reveal);
     serde_json::from_value(root).map_err(|e| e.to_string())
 }
 
-/// A file that cannot be read is kept as `.bad` rather than overwritten.
-pub fn load(path: &Path) -> Data {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Data::default();
-    };
-    parse(&text).unwrap_or_else(|_| {
-        let _ = std::fs::copy(path, path.with_extension("json.bad"));
-        Data::default()
-    })
+/// [`parse`] with an error that does not quote the file, which holds tokens.
+pub fn checked(json: &str) -> Result<Data, &'static str> {
+    parse(json).map_err(|_| "不是可识别的 API 数据")
 }
 
-pub fn save(data: &Data, path: &Path) -> std::io::Result<()> {
+/// The file as stored: history cut to its limit, secrets encrypted.
+pub fn stored(data: &Data) -> std::io::Result<String> {
     let mut root = serde_json::to_value(data)?;
     if let Some(Value::Array(history)) = root.get_mut("History") {
         let extra = history.len().saturating_sub(MAX_HISTORY);
         history.drain(..extra);
     }
-    secrets(&mut root, protect);
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, serde_json::to_string_pretty(&root)?)?;
-    std::fs::rename(temporary, path)
+    let failed = std::cell::Cell::new(false);
+    secrets(&mut root, &|value| {
+        let sealed = protect(value);
+        failed.set(failed.get() || sealed == PREFIX && value != PREFIX);
+        sealed
+    });
+    if failed.get() {
+        return Err(std::io::Error::other("密钥加密失败"));
+    }
+    Ok(serde_json::to_string_pretty(&root)?)
+}
+
+/// The previous version, with anything an older version left in plain text encrypted.
+fn sealed(previous: &[u8]) -> Vec<u8> {
+    let text = previous.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(previous);
+    let Ok(mut root) = serde_json::from_slice::<Value>(text) else {
+        return previous.to_vec();
+    };
+    let before = root.clone();
+    secrets(&mut root, &protect);
+    match root == before {
+        true => previous.to_vec(),
+        false => serde_json::to_vec_pretty(&root).unwrap_or_else(|_| previous.to_vec()),
+    }
+}
+
+/// The value is None on a first start and when the file cannot be used.
+pub fn open(path: PathBuf) -> (SafeFile, Option<Data>) {
+    SafeFile::open(path, checked)
+}
+
+pub fn save(data: &Data, file: &mut SafeFile) -> std::io::Result<()> {
+    file.write_keeping(&stored(data)?, sealed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::safefile::testing;
 
     #[test]
     fn secrets_are_encrypted_on_disk() {
@@ -533,16 +566,56 @@ mod tests {
             collections: vec![collection],
             ..Data::default()
         };
-        let path = std::env::temp_dir().join(format!("stb-api-{}.json", new_id()));
-        save(&data, &path).unwrap();
+        let dir = testing::folder("api");
+        let path = dir.join("api.json");
+        save(&data, &mut open(path.clone()).0).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(
             !text.contains("\"tok\"") && !text.contains("Bearer x"),
             "{text}"
         );
         assert!(text.contains("\"a\""));
-        assert_eq!(load(&path).collections[0].requests[0], request);
-        std::fs::remove_file(path).unwrap();
+        assert_eq!(open(path).1.unwrap().collections[0].requests[0], request);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_or_locked_file_is_not_replaced_by_an_empty_one() {
+        let dir = testing::folder("api-bad");
+        let path = dir.join("api.json");
+        std::fs::write(&path, r#"{"Version":2,"Collections":"secret-marker"}"#).unwrap();
+        let (mut file, value) = open(path.clone());
+        assert!(value.is_none());
+        assert!(!file.explain().unwrap().contains("secret-marker"));
+        assert!(save(&Data::default(), &mut file).is_err());
+        std::fs::write(&path, r#"{"Version":2}"#).unwrap();
+        let held = testing::lock(&path);
+        let (mut file, _) = open(path.clone());
+        drop(held);
+        assert!(save(&Data::default(), &mut file).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"Version":2}"#);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_backup_holds_no_plain_secret_and_foreign_ones_survive() {
+        let dir = testing::folder("api-secrets");
+        let path = dir.join("api.json");
+        let old = r#"{"Version":2,"Globals":[],"Collections":[{"Name":"c","Auth":{"Token":"plain-marker"},"Requests":[{"Auth":{"Password":"dpapi:not-ours"}}]}]}"#;
+        std::fs::write(&path, old).unwrap();
+        let (mut file, data) = open(path.clone());
+        let data = data.unwrap();
+        assert_eq!(
+            data.collections[0].requests[0].auth.password,
+            "dpapi:not-ours"
+        );
+        save(&data, &mut file).unwrap();
+        for name in ["api.json", "api.json.bak"] {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            assert!(!text.contains("plain-marker"), "{name}");
+            assert!(text.contains("dpapi:not-ours"), "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

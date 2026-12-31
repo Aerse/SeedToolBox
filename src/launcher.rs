@@ -452,11 +452,14 @@ impl Launcher {
                 let now = chrono::Local::now().naive_local();
                 let due = crate::reminderparse::due_text(parsed.due, parsed.repeat, now);
                 let message = format!("已添加提醒：{}，{due}", parsed.text);
-                crate::reminders::add(parsed, cx);
+                let added = crate::reminders::add(parsed, cx);
                 self.search
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 self.update_rows(cx);
-                self.message = Some(message);
+                self.message = Some(match added {
+                    Ok(()) => message,
+                    Err(e) => format!("提醒没有添加成功：{e}"),
+                });
                 cx.notify();
             }
             Some(Entry::Copy(text)) => {

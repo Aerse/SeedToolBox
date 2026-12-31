@@ -3,12 +3,17 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use crate::diag;
+use crate::recovery::Recover;
+use crate::store::{Kept, data_dir, write_json};
 
 const NO_WINDOW: u32 = 0x0800_0000;
 const MAX_LINES: usize = 3000;
@@ -82,44 +87,104 @@ impl Run {
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-static ITEMS: LazyLock<Mutex<Vec<Service>>> = LazyLock::new(|| {
-    let mut items: Vec<Service> = crate::store::load_json("services");
-    for item in &mut items {
-        item.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+struct List {
+    kept: Kept,
+    items: Vec<Service>,
+}
+
+impl List {
+    fn open(path: PathBuf) -> Self {
+        let (kept, mut items): (Kept, Vec<Service>) = Kept::open(path);
+        for item in &mut items {
+            item.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        }
+        List { kept, items }
     }
-    Mutex::new(items)
-});
+
+    /// The list changes only once it is on disk.
+    fn replace(&mut self, items: Vec<Service>) -> Result<(), String> {
+        write_json(&mut self.kept.file, &items).map_err(|e| format!("保存失败：{e}"))?;
+        self.items = items;
+        Ok(())
+    }
+
+    fn put(&mut self, mut service: Service) -> Result<u64, String> {
+        if service.id == 0 {
+            service.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        }
+        let id = service.id;
+        let mut items = self.items.clone();
+        match items.iter_mut().find(|s| s.id == id) {
+            Some(old) => *old = service,
+            None => items.push(service),
+        }
+        self.replace(items)?;
+        Ok(id)
+    }
+
+    fn remove(&mut self, id: u64) -> Result<(), String> {
+        let mut items = self.items.clone();
+        items.retain(|s| s.id != id);
+        self.replace(items)
+    }
+
+    fn recover(&mut self, way: Recover) -> Result<(), String> {
+        let mut items: Vec<Service> = self.kept.recover(way, &self.items)?;
+        // Keep the ids, so that what is running stays attached to its entry.
+        let mut old = self.items.clone();
+        for item in &mut items {
+            let same = old.iter().position(|o| {
+                (&o.name, &o.command, &o.folder) == (&item.name, &item.command, &item.folder)
+            });
+            item.id = match same {
+                Some(at) => old.remove(at).id,
+                None => NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            };
+        }
+        self.items = items;
+        Ok(())
+    }
+
+    /// Nothing starts on the word of a list that could not be read.
+    fn auto(&self) -> Vec<Service> {
+        if self.kept.locked() {
+            return Vec::new();
+        }
+        self.items
+            .iter()
+            .filter(|s| s.auto_start)
+            .cloned()
+            .collect()
+    }
+}
+
+static ITEMS: LazyLock<Mutex<List>> =
+    LazyLock::new(|| Mutex::new(List::open(data_dir().join("services.json"))));
 static RUNS: LazyLock<Mutex<HashMap<u64, Arc<Run>>>> = LazyLock::new(Default::default);
 
 pub fn items() -> Vec<Service> {
-    lock(&ITEMS).clone()
+    lock(&ITEMS).items.clone()
+}
+
+/// How the list's file is doing.
+pub fn kept() -> Kept {
+    lock(&ITEMS).kept.clone()
+}
+
+pub fn recover(way: Recover) -> Result<(), String> {
+    lock(&ITEMS).recover(way)
 }
 
 /// Adds `service` (id 0) or replaces the one with its id; returns the id.
-pub fn put(mut service: Service) -> Result<u64, String> {
-    let mut items = lock(&ITEMS);
-    if service.id == 0 {
-        service.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    }
-    let id = service.id;
-    match items.iter_mut().find(|s| s.id == id) {
-        Some(old) => *old = service,
-        None => items.push(service),
-    }
-    save(&items)?;
-    Ok(id)
+pub fn put(service: Service) -> Result<u64, String> {
+    lock(&ITEMS).put(service)
 }
 
 pub fn remove(id: u64) -> Result<(), String> {
     stop(id)?;
+    lock(&ITEMS).remove(id)?;
     lock(&RUNS).remove(&id);
-    let mut items = lock(&ITEMS);
-    items.retain(|s| s.id != id);
-    save(&items)
-}
-
-fn save(items: &[Service]) -> Result<(), String> {
-    crate::store::save_json("services", &items).map_err(|e| format!("保存失败：{e}"))
+    Ok(())
 }
 
 pub fn run(id: u64) -> Option<Arc<Run>> {
@@ -259,16 +324,18 @@ pub fn stop(id: u64) -> Result<(), String> {
 pub fn stop_all() {
     let runs: Vec<_> = lock(&RUNS).values().cloned().collect();
     for run in runs.iter().filter(|r| r.running()) {
-        if let Err(e) = kill_tree(run.pid) {
-            eprintln!("停止服务失败：{e}");
+        if kill_tree(run.pid).is_err() {
+            diag::error("services", "stop", diag::Cause::OTHER);
         }
     }
 }
 
 pub fn start_auto() {
-    for service in items().iter().filter(|s| s.auto_start) {
-        if let Err(e) = start(service) {
-            eprintln!("自动启动 {} 失败：{e}", service.name);
+    let wanted = lock(&ITEMS).auto();
+    for service in &wanted {
+        match start(service) {
+            Ok(_) => diag::ok("services", "auto-start"),
+            Err(_) => diag::error("services", "auto-start", diag::Cause::OTHER),
         }
     }
 }
@@ -316,6 +383,35 @@ pub fn docker(args: &[&str]) -> Result<(bool, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_kept_and_starts_nothing() {
+        use crate::safefile::testing;
+        let dir = testing::folder("services");
+        let path = dir.join("services.json");
+        let saved = r#"[{"Name":"web","Command":"x","AutoStart":true}]"#;
+        std::fs::write(&path, saved).unwrap();
+        let held = testing::lock(&path);
+        let mut list = List::open(path.clone());
+        drop(held);
+        assert!(list.auto().is_empty());
+        assert!(list.put(Service::default()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+
+        list.recover(Recover::Retry).unwrap();
+        assert_eq!(list.auto().len(), 1);
+        let id = list.put(Service::default()).unwrap();
+        assert_ne!(id, list.items[0].id);
+
+        // A change that cannot be written is not taken.
+        let held = testing::pin(&path);
+        assert!(list.remove(id).is_err());
+        assert_eq!(list.items.len(), 2);
+        drop(held);
+        list.remove(id).unwrap();
+        assert_eq!(List::open(path).items.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn runs_captures_and_stops_a_tree() {

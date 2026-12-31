@@ -11,6 +11,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::recovery::Recover;
+use crate::safefile::Trouble;
+use crate::store::Kept;
 use crate::sync::{engine::NoteDoc, merge::Changes};
 use crate::{dialogs, store, win};
 
@@ -128,27 +131,112 @@ pub fn saved_hotkeys() -> [String; 2] {
     [file.hotkey, file.page_hotkey]
 }
 
+fn forget_synced(path: &std::path::Path) -> std::io::Result<()> {
+    match path.parent() {
+        Some(data) => crate::sync::files::forget_known(data, true, false),
+        None => Ok(()),
+    }
+}
+
 pub struct Notes {
     file: File,
+    kept: Kept,
+    retry: Option<Task<()>>,
+    _reread: Option<Task<()>>,
     windows: HashMap<String, AnyWindowHandle>,
     save_task: Option<Task<()>>,
     _quit: Subscription,
 }
 
 impl Notes {
+    /// Whether the latest changes are not on disk.
+    pub fn failing(&self) -> bool {
+        self.kept.failed.is_some()
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
         let quit = cx.on_app_quit(|this, _| {
-            if this.save_task.take().is_some() {
-                this.flush();
+            let pending = this.save_task.take().is_some();
+            // What the next start will not find was not deleted by the user.
+            if !this.kept.close(&this.file, pending)
+                && let Err(e) = forget_synced(this.kept.file.path())
+            {
+                crate::diag::error("sync", "forget-notes", crate::diag::Cause::io(&e));
             }
             async {}
         });
+        Self::open(Kept::json("notes"), quit, cx)
+    }
+
+    fn open((kept, file): (Kept, File), quit: Subscription, cx: &mut Context<Self>) -> Self {
+        if !kept.locked()
+            && !kept.file.path().exists()
+            && let Err(e) = forget_synced(kept.file.path())
+        {
+            crate::diag::error("sync", "forget-notes", crate::diag::Cause::io(&e));
+        }
+        // Another program may only be holding the file for a moment.
+        let reread = matches!(kept.file.trouble(), Some(Trouble::Unreadable(_))).then(|| {
+            store::retry_until(cx, |this: &mut Self, cx| {
+                if this.locked() {
+                    let (kept, file) = Kept::open(this.kept.file.path().to_path_buf());
+                    let lost = !kept.file.path().exists();
+                    if !kept.locked() && (!lost || forget_synced(kept.file.path()).is_ok()) {
+                        (this.kept, this.file) = (kept, file);
+                        this.restore(cx);
+                        cx.notify();
+                    }
+                }
+                !this.locked()
+            })
+        });
         Self {
-            file: store::load_json("notes"),
+            _reread: reread,
+            file,
+            kept,
+            retry: None,
             windows: HashMap::new(),
             save_task: None,
             _quit: quit,
         }
+    }
+
+    /// Whether notes.json could not be read, so that nothing may be changed.
+    pub fn locked(&self) -> bool {
+        self.kept.locked()
+    }
+
+    /// Why notes cannot be saved, in words.
+    pub fn trouble(&self) -> Option<String> {
+        self.kept.explain()
+    }
+
+    pub fn recover(&mut self, way: Recover, cx: &mut Context<Self>) {
+        // Before the list is replaced: sync must not take what is missing as deleted.
+        if !matches!(way, Recover::Retry)
+            && let Err(e) = forget_synced(self.kept.file.path())
+        {
+            return crate::toast::show(format!("同步记录更新失败，没有执行：{e}"), cx);
+        }
+        match self.kept.recover(way, &self.file) {
+            Ok(file) => {
+                if !self.kept.file.path().exists()
+                    && let Err(e) = forget_synced(self.kept.file.path())
+                {
+                    crate::diag::error("sync", "forget-notes", crate::diag::Cause::io(&e));
+                }
+                // The stickies hold their own copy of the text.
+                let open: Vec<String> = self.windows.keys().cloned().collect();
+                for id in open {
+                    self.close_window(&id, cx);
+                }
+                self.file = file;
+                self.save_task = None;
+                self.restore(cx);
+            }
+            Err(e) => crate::toast::show(e, cx),
+        }
+        cx.notify();
     }
 
     /// The texts of the "new note" and "open the notes page" hotkeys.
@@ -157,6 +245,9 @@ impl Notes {
     }
 
     pub fn set_hotkeys(&mut self, texts: [String; 2], cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
         [self.file.hotkey, self.file.page_hotkey] = texts;
         self.changed(cx);
     }
@@ -178,6 +269,9 @@ impl Notes {
     }
 
     pub fn sync_apply(&mut self, changes: Changes<NoteDoc>, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
         for id in &changes.remove {
             self.close_window(id, cx);
         }
@@ -209,9 +303,25 @@ impl Notes {
         self.changed(cx);
     }
 
-    fn flush(&self) {
-        // Nothing can report a failure on the way out.
-        let _ = store::save_json("notes", &self.file);
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        let before = self.kept.failed.clone();
+        if !self.kept.save(&self.file)
+            && self.kept.failed != before
+            && let Some(error) = &self.kept.failed
+        {
+            crate::toast::show(format!("笔记还没有保存成功：{error}"), cx);
+        }
+        if self.kept.retrying() {
+            self.retry = Some(store::retry_until(cx, |this: &mut Self, cx| {
+                if this.kept.retry_due() && this.kept.save(&this.file) {
+                    cx.notify();
+                }
+                !this.kept.retrying()
+            }));
+        }
+        if before != self.kept.failed {
+            cx.notify();
+        }
     }
 
     /// Saves shortly after the last change.
@@ -220,8 +330,8 @@ impl Notes {
             cx.background_executor()
                 .timer(Duration::from_millis(600))
                 .await;
-            let _ = this.update(cx, |this, _| {
-                this.flush();
+            let _ = this.update(cx, |this, cx| {
+                this.flush(cx);
                 this.save_task = None;
             });
         }));
@@ -233,6 +343,9 @@ impl Notes {
     }
 
     fn edit(&mut self, id: &str, cx: &mut Context<Self>, change: impl FnOnce(&mut Note)) {
+        if self.locked() {
+            return;
+        }
         if let Some(note) = self.file.notes.iter_mut().find(|n| n.id == id) {
             change(note);
             self.changed(cx);
@@ -249,6 +362,10 @@ impl Notes {
     }
 
     fn add(&mut self, cx: &mut Context<Self>) -> String {
+        if self.locked() {
+            crate::toast::show(self.trouble().unwrap_or_default(), cx);
+            return String::new();
+        }
         let note = Note {
             color: self.file.notes.len() % COLORS.len(),
             ..Default::default()
@@ -262,6 +379,9 @@ impl Notes {
     /// A new sticky note at the mouse pointer.
     pub fn create(&mut self, cx: &mut Context<Self>) {
         let id = self.add(cx);
+        if id.is_empty() {
+            return;
+        }
         let (x, y) = win::cursor();
         self.edit(&id, cx, |n| {
             n.left = Some(x - 40.);
@@ -357,6 +477,9 @@ impl Notes {
     }
 
     fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
         self.close_window(id, cx);
         self.file.notes.retain(|n| n.id != id);
         self.changed(cx);
@@ -572,6 +695,7 @@ impl Render for Sticky {
             .child(
                 div().flex_1().min_h_0().p_1().child(
                     Textarea::new(&self.text)
+                        .disabled(self.notes.read(cx).locked())
                         .appearance(false)
                         .h_full()
                         .text_color(rgb(0x222222)),
@@ -695,6 +819,11 @@ impl Render for NotesPage {
             })
             .collect();
         let has = selected.is_some();
+        let locked = notes.locked();
+        let kept = notes.kept.clone();
+        let bar = kept.bar(cx, |this: &mut Self, way, _, cx| {
+            this.notes.update(cx, |notes, cx| notes.recover(way, cx));
+        });
         let list = rows.into_iter().map(|(id, title, time, color)| {
             let chosen = self.selected.as_ref() == Some(&id);
             div()
@@ -784,6 +913,7 @@ impl Render for NotesPage {
             .flex_col()
             .gap_2()
             .p_3()
+            .children(bar)
             .child(div().text_xs().text_color(gray).child(hint))
             .child(toolbar)
             .child(
@@ -809,11 +939,9 @@ impl Render for NotesPage {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(
-                                div().flex_1().min_h_0().when(has, |area| {
-                                    area.child(Textarea::new(&self.editor).h_full())
-                                }),
-                            )
+                            .child(div().flex_1().min_h_0().when(has, |area| {
+                                area.child(Textarea::new(&self.editor).h_full().disabled(locked))
+                            }))
                             .child(div().text_xs().text_color(gray).child(info)),
                     ),
             )
@@ -834,3 +962,7 @@ mod tests {
         assert_eq!(out["Notes"][0]["Left"], "NaN");
     }
 }
+
+#[cfg(test)]
+#[path = "notes_test.rs"]
+mod file_tests;

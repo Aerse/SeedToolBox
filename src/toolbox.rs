@@ -1,5 +1,7 @@
 //! The 工具 page: a grouped, collapsible sidebar beside the selected tool.
 
+use std::collections::HashMap;
+
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -33,7 +35,7 @@ use crate::startupview::StartupView;
 use crate::timeview::TimeView;
 use crate::topmostview::TopmostView;
 
-/// (group, id, name), in the order of `views`; the ids and names are the old version's.
+/// (group, id, name); the ids and names are the old version's.
 /// (`open:<id>` module command, page name) for every toolbox page.
 pub fn page_commands() -> &'static [(&'static str, &'static str)] {
     static PAGES: std::sync::LazyLock<Vec<(&str, &str)>> = std::sync::LazyLock::new(|| {
@@ -169,15 +171,19 @@ pub fn entries() -> Vec<(&'static str, &'static str, bool)> {
         .collect()
 }
 
-pub fn set_shown(id: &str, shown: bool) {
+pub fn set_shown(id: &str, shown: bool) -> Result<(), String> {
     let mut hidden = hidden();
-    hidden.retain(|other| other != id);
-    if !shown {
-        hidden.push(id.to_string());
-    }
-    if let Err(error) = crate::store::save_json(HIDDEN_FILE, &*hidden) {
-        eprintln!("saving hidden tools: {error}");
-    }
+    // Changes what the file holds now, not what was read at the start.
+    let saved = crate::store::update_json(HIDDEN_FILE, |saved: &mut Option<Vec<String>>| {
+        let list = saved.get_or_insert_with(|| HIDDEN_BY_DEFAULT.map(str::to_string).to_vec());
+        list.retain(|other| other != id);
+        if !shown {
+            list.push(id.to_string());
+        }
+    })
+    .map_err(|e| format!("保存失败：{e}"))?;
+    *hidden = saved.unwrap_or_default();
+    Ok(())
 }
 
 /// The groups without the hidden tools, and without the groups left empty.
@@ -244,7 +250,7 @@ fn index_of(id: &str) -> Option<usize> {
 }
 
 impl EventEmitter<crate::screenpage::Pick> for Toolbox {}
-/// Every tool is created once, so its input survives switching.
+/// A tool is created when first picked and then kept, so its input survives switching.
 pub struct Toolbox {
     current: usize,
     collapsed: bool,
@@ -252,80 +258,56 @@ pub struct Toolbox {
     menu: bool,
     /// Sidebar entries, most recently picked first.
     recent: Vec<String>,
-    views: [AnyView; 31],
-    services: Entity<ServicesView>,
-    sound: Entity<SoundView>,
-    color: Entity<ColorPage>,
-    history: Entity<HistoryPage>,
-    startup: Entity<StartupView>,
-    processes: Entity<ProcessView>,
-    env_vars: Entity<EnvVarsView>,
-    topmost: Entity<TopmostView>,
+    views: HashMap<&'static str, AnyView>,
     pages: crate::pagestate::Pages,
 }
 
 impl Toolbox {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let screen = cx.new(|_| crate::screenpage::ScreenPage);
-        cx.subscribe(&screen, |_, _, event: &crate::screenpage::Pick, cx| {
-            cx.emit(crate::screenpage::Pick(event.0));
-        })
-        .detach();
-        let diff = cx.new(|cx| DiffView::new(window, cx));
-        let encode = cx.new(|cx| CodecView::new(false, window, cx));
-        let base64 = cx.new(|cx| CodecView::new(true, window, cx));
-        let time = cx.new(|cx| TimeView::new(window, cx));
-        let regex = cx.new(|cx| RegexView::new(window, cx));
-        let jwt = cx.new(|cx| JwtView::new(window, cx));
-        let hash = cx.new(|cx| HashView::new(window, cx));
-        let generator = cx.new(|cx| GeneratorView::new(window, cx));
-        let convert = cx.new(|cx| ImageConvertView::new(window, cx));
-        let picture = cx.new(|cx| ImageBase64View::new(window, cx));
-        let rename = cx.new(|cx| RenameView::new(window, cx));
-        let duplicates = cx.new(|cx| DuplicatesView::new(window, cx));
-        let usage = cx.new(|cx| DiskUsageView::new(window, cx));
-        let compress = cx.new(|cx| CompressView::new(window, cx));
-        let network = cx.new(|cx| NetView::new(window, cx));
-        let hosts = cx.new(|cx| HostsView::new(window, cx));
-        let format = cx.new(|cx| FormatView::new(window, cx));
-        let data_convert = cx.new(|cx| ConvertView::new(window, cx));
-        let api = cx.new(|cx| ApiView::new(window, cx));
-        let awake = cx.new(|cx| KeepAwakeView::new(window, cx));
-        let startup = cx.new(|_| StartupView::new());
-        let env_vars = cx.new(|cx| EnvVarsView::new(window, cx));
-        let topmost = cx.new(|cx| TopmostView::new(window, cx));
-        let processes = cx.new(|cx| ProcessView::new(window, cx));
-        let services = cx.new(|cx| ServicesView::new(window, cx));
-        let sound = cx.new(|_| SoundView::default());
-        let monitor = cx.new(MonitorView::new);
-        let color = cx.new(|cx| ColorPage::new(window, cx));
-        let history = cx.new(|cx| HistoryPage::new(window, cx));
-        let mut pages = crate::pagestate::Pages::load();
-        pages.attach("diff", &diff, window, cx);
-        pages.attach("encode", &encode, window, cx);
-        pages.attach("base64", &base64, window, cx);
-        pages.attach("time", &time, window, cx);
-        pages.attach("regex", &regex, window, cx);
-        pages.attach("hash", &hash, window, cx);
-        pages.attach("image", &convert, window, cx);
-        pages.attach("rename", &rename, window, cx);
-        pages.attach("duplicates", &duplicates, window, cx);
-        pages.attach("diskusage", &usage, window, cx);
-        pages.attach("compress", &compress, window, cx);
-        pages.attach("format", &format, window, cx);
-        pages.attach("convert", &data_convert, window, cx);
-        pages.attach("keep-awake", &awake, window, cx);
-        pages.attach("env", &env_vars, window, cx);
-        pages.attach("topmost", &topmost, window, cx);
-        pages.attach("processes", &processes, window, cx);
-        pages.attach("color", &color, window, cx);
+    fn view<T: 'static>(&self) -> Option<Entity<T>> {
+        self.views
+            .values()
+            .find_map(|v| v.clone().downcast::<T>().ok())
+    }
+
+    /// What quitting would cut off or lose.
+    pub fn busy(&self, cx: &App) -> Vec<&'static str> {
+        let mut reasons = Vec::new();
+        if self
+            .view::<CompressView>()
+            .is_some_and(|v| v.read(cx).busy())
+            || self
+                .view::<ImageConvertView>()
+                .is_some_and(|v| v.read(cx).busy())
+            || self.view::<HashView>().is_some_and(|v| v.read(cx).busy(cx))
+        {
+            reasons.push("工具箱里有任务正在进行");
+        }
+        if self
+            .view::<HostsView>()
+            .is_some_and(|v| v.read(cx).dirty(cx))
+        {
+            reasons.push("hosts 有未保存的修改");
+        }
+        reasons
+    }
+
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         // Typing is saved within two seconds, and on exit.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(2))
                     .await;
-                if this.update(cx, |this, cx| this.pages.flush(cx)).is_err() {
+                let saved = this.update(cx, |this, cx| {
+                    let was = this.pages.failing();
+                    if let Some(error) = this.pages.autosave(cx) {
+                        crate::toast::show(format!("无法保存页面内容：{error}"), cx);
+                    }
+                    if was != this.pages.failing() {
+                        cx.notify();
+                    }
+                });
+                if saved.is_err() {
                     break;
                 }
             }
@@ -337,52 +319,95 @@ impl Toolbox {
         })
         .detach();
         Self {
-            pages,
-            topmost: topmost.clone(),
-            env_vars: env_vars.clone(),
-            startup: startup.clone(),
-            processes: processes.clone(),
-            services: services.clone(),
-            sound: sound.clone(),
-            color: color.clone(),
-            history: history.clone(),
+            pages: crate::pagestate::Pages::load(),
             current: index_of("format").unwrap_or(0),
             collapsed: false,
             menu: false,
             recent: crate::store::load_json(RECENT_FILE),
-            views: [
-                diff.into(),
-                encode.into(),
-                base64.into(),
-                time.into(),
-                regex.into(),
-                jwt.into(),
-                hash.into(),
-                generator.into(),
-                convert.into(),
-                picture.into(),
-                rename.into(),
-                duplicates.into(),
-                usage.into(),
-                compress.into(),
-                network.into(),
-                hosts.into(),
-                format.into(),
-                data_convert.into(),
-                api.into(),
-                awake.into(),
-                topmost.into(),
-                env_vars.into(),
-                startup.into(),
-                processes.into(),
-                services.into(),
-                sound.into(),
-                monitor.into(),
-                color.into(),
-                history.into(),
-                cx.new(|_| crate::claude::Page).into(),
-                screen.into(),
-            ],
+            views: HashMap::new(),
+        }
+    }
+
+    /// Creates the view of tool `id` and, if it is remembered, restores it.
+    fn create(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
+        macro_rules! kept {
+            ($page:literal, $view:expr) => {{
+                let view = cx.new($view);
+                self.pages.attach($page, &view, window, cx);
+                view.into()
+            }};
+        }
+        match id {
+            "diff" => kept!("diff", |cx| DiffView::new(window, cx)),
+            "encode" => kept!("encode", |cx| CodecView::new(false, window, cx)),
+            "base64" => kept!("base64", |cx| CodecView::new(true, window, cx)),
+            "time" => kept!("time", |cx| TimeView::new(window, cx)),
+            "regex" => kept!("regex", |cx| RegexView::new(window, cx)),
+            "jwt" => cx.new(|cx| JwtView::new(window, cx)).into(),
+            "hash" => kept!("hash", |cx| HashView::new(window, cx)),
+            "generator" => cx.new(|cx| GeneratorView::new(window, cx)).into(),
+            "image" => kept!("image", |cx| ImageConvertView::new(window, cx)),
+            "imagebase64" => cx.new(|cx| ImageBase64View::new(window, cx)).into(),
+            "rename" => kept!("rename", |cx| RenameView::new(window, cx)),
+            "duplicates" => kept!("duplicates", |cx| DuplicatesView::new(window, cx)),
+            "diskusage" => kept!("diskusage", |cx| DiskUsageView::new(window, cx)),
+            "compress" => kept!("compress", |cx| CompressView::new(window, cx)),
+            "network" => cx.new(|cx| NetView::new(window, cx)).into(),
+            "hosts" => cx.new(|cx| HostsView::new(window, cx)).into(),
+            "format" => kept!("format", |cx| FormatView::new(window, cx)),
+            "convert" => kept!("convert", |cx| ConvertView::new(window, cx)),
+            "api" => cx.new(|cx| ApiView::new(window, cx)).into(),
+            "keep-awake" => kept!("keep-awake", |cx| KeepAwakeView::new(window, cx)),
+            "topmost" => kept!("topmost", |cx| TopmostView::new(window, cx)),
+            "env-vars" => kept!("env", |cx| EnvVarsView::new(window, cx)),
+            "startup" => cx.new(|_| StartupView::new()).into(),
+            "processes" => kept!("processes", |cx| ProcessView::new(window, cx)),
+            "services" => cx.new(|cx| ServicesView::new(window, cx)).into(),
+            "sound" => cx.new(|_| SoundView::default()).into(),
+            "monitor" => cx.new(MonitorView::new).into(),
+            "color" => kept!("color", |cx| ColorPage::new(window, cx)),
+            "history" => cx.new(|cx| HistoryPage::new(window, cx)).into(),
+            "tools" => {
+                let screen = cx.new(|_| crate::screenpage::ScreenPage);
+                cx.subscribe(&screen, |_, _, event: &crate::screenpage::Pick, cx| {
+                    cx.emit(crate::screenpage::Pick(event.0));
+                })
+                .detach();
+                screen.into()
+            }
+            _ => unreachable!("no view for tool {id}"),
+        }
+    }
+
+    /// Creates the selected tool if this is the first time, and lets the pages that
+    /// refresh or poll know whether they are the one showing.
+    fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = TOOLS[self.current].1;
+        if !self.views.contains_key(id) {
+            let view = self.create(id, window, cx);
+            self.views.insert(id, view);
+        }
+        if let Some(view) = self.view::<ProcessView>() {
+            view.update(cx, |view, cx| view.set_shown(id == "processes", cx));
+        }
+        if let Some(view) = self.view::<ServicesView>() {
+            view.update(cx, |view, cx| view.set_shown(id == "services", cx));
+        }
+        macro_rules! refresh {
+            ($view:ty) => {
+                if let Some(view) = self.view::<$view>() {
+                    view.update(cx, |view, cx| view.refresh(cx));
+                }
+            };
+        }
+        match id {
+            "sound" => refresh!(SoundView),
+            "color" => refresh!(ColorPage),
+            "history" => refresh!(HistoryPage),
+            "startup" => refresh!(StartupView),
+            "env-vars" => refresh!(EnvVarsView),
+            "topmost" => refresh!(TopmostView),
+            _ => {}
         }
     }
 
@@ -391,26 +416,32 @@ impl Toolbox {
         (TOOLS[self.current].1, self.collapsed)
     }
 
-    pub fn restore(&mut self, page: Option<&str>, collapsed: bool, cx: &mut Context<Self>) {
+    pub fn restore(
+        &mut self,
+        page: Option<&str>,
+        collapsed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(index) = page.and_then(index_of) {
             self.current = index;
         }
         self.collapsed = collapsed;
-        self.shown(cx);
+        self.shown(window, cx);
     }
 
     /// Selects a tool by its id.
-    pub fn show(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn show(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = index_of(id) {
-            self.select(index, cx);
+            self.select(index, window, cx);
         }
     }
 
-    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.current = index;
         self.menu = false;
         self.remember(TOOLS[index].1);
-        self.shown(cx);
+        self.shown(window, cx);
         cx.notify();
     }
 
@@ -420,41 +451,25 @@ impl Toolbox {
         self.recent.insert(0, id.to_string());
         // One more than is shown: the current tool is left out of the list.
         self.recent.truncate(RECENT + 1);
-        if let Err(error) = crate::store::save_json(RECENT_FILE, &self.recent) {
-            eprintln!("saving recent tools: {error}");
-        }
-    }
-
-    /// The window list is only current if it is read when its page comes up.
-    fn shown(&self, cx: &mut Context<Self>) {
-        let shown = TOOLS[self.current].1 == "processes";
-        self.processes
-            .update(cx, |view, cx| view.set_shown(shown, cx));
-        let shown = TOOLS[self.current].1 == "services";
-        self.services
-            .update(cx, |view, cx| view.set_shown(shown, cx));
-        if TOOLS[self.current].1 == "sound" {
-            self.sound.update(cx, |view, cx| view.refresh(cx));
-        }
-        if TOOLS[self.current].1 == "color" {
-            self.color.update(cx, |view, cx| view.refresh(cx));
-        }
-        if TOOLS[self.current].1 == "history" {
-            self.history.update(cx, |view, cx| view.refresh(cx));
-        }
-        if TOOLS[self.current].1 == "startup" {
-            self.startup.update(cx, |view, cx| view.refresh(cx));
-        }
-        if TOOLS[self.current].1 == "env-vars" {
-            self.env_vars.update(cx, |view, cx| view.refresh(cx));
-        }
-        if TOOLS[self.current].1 == "topmost" {
-            self.topmost.update(cx, |view, cx| view.refresh(cx));
+        if crate::store::save_cache(RECENT_FILE, &self.recent).is_err() {
+            crate::diag::error("recent-tools", "write", crate::diag::Cause::OTHER);
         }
     }
 }
 
 impl Toolbox {
+    fn recover_pages(
+        &mut self,
+        way: crate::recovery::Recover,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(error) = self.pages.recover(way, window, cx) {
+            crate::toast::show(format!("恢复失败：{error}"), cx);
+        }
+        cx.notify();
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut list = div()
             .id("tool-list")
@@ -495,8 +510,8 @@ impl Toolbox {
                         .gap_2()
                         .child(div().font_family("Segoe Fluent Icons").child(glyph(id)))
                         .when(!self.collapsed, |d| d.child(name))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select(index, cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select(index, window, cx);
                         })),
                 );
             }
@@ -580,7 +595,9 @@ impl Toolbox {
                     .hover(|d| d.bg(rgb(crate::style::HOVER)))
                     .child(div().font_family("Segoe Fluent Icons").child(glyph(id)))
                     .child(div().min_w_0().truncate().child(name))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.select(index, window, cx)),
+                    )
             });
             list = list
                 .child(
@@ -619,7 +636,7 @@ impl Toolbox {
                         .label(label)
                         .when(id == current, |b| b.primary())
                         .when(id != current, |b| b.ghost())
-                        .on_click(cx.listener(move |this, _, _, cx| this.show(id, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.show(id, window, cx)))
                 })),
         )
     }
@@ -635,12 +652,13 @@ impl Render for Toolbox {
                 .size_full()
                 .flex()
                 .flex_col()
+                .children(self.pages.bar(cx, Self::recover_pages))
                 .children(self.tabs(cx))
                 .child(
                     div()
                         .flex_1()
                         .min_h_0()
-                        .child(self.views[self.current].clone()),
+                        .children(self.views.get(TOOLS[self.current].1).cloned()),
                 )
                 .into_any_element()
         };
@@ -652,3 +670,7 @@ impl Render for Toolbox {
             .child(div().flex_1().min_w_0().min_h_0().child(page))
     }
 }
+
+#[cfg(test)]
+#[path = "toolbox_test.rs"]
+mod tests;

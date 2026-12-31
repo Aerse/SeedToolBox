@@ -93,11 +93,40 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-pub fn load_state(data: &Path) -> State {
-    fs::read(data.join("Sync/state.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+/// An error when the file is there but cannot be read, so that it is not replaced. A damaged
+/// one is kept as `state.json.bad`.
+pub fn load_state(data: &Path) -> io::Result<State> {
+    let path = data.join("Sync/state.json");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
+        Err(e) => return Err(e),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(state) => Ok(state),
+        Err(_) => {
+            fs::write(path.with_extension("json.bad"), &bytes)?;
+            Ok(State::default())
+        }
+    }
+}
+
+/// Call when a list was lost, or replaced by an older or empty one: what is missing from it
+/// was not deleted by the user, and must not be deleted on the server.
+pub fn forget_known(data: &Path, notes: bool, clips: bool) -> io::Result<()> {
+    let mut state = load_state(data)?;
+    let forget_notes = notes && !state.known_notes.is_empty();
+    let forget_clips = clips && !state.known_clips.is_empty();
+    if forget_notes {
+        state.known_notes.clear();
+    }
+    if forget_clips {
+        state.known_clips.clear();
+    }
+    if forget_notes || forget_clips {
+        save_state(data, &state)?;
+    }
+    Ok(())
 }
 
 pub fn save_state(data: &Path, state: &State) -> io::Result<()> {
@@ -168,12 +197,22 @@ pub fn hash(text: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
+/// The synced form with its passwords encrypted again, for what is written to this disk.
+fn sealed(name: &str, json: &str) -> io::Result<Vec<u8>> {
+    let mut value: Value = serde_json::from_str(json)?;
+    if name == "terminal" {
+        secrets(&mut value, |stored| {
+            stored.strip_prefix("plain:").map(crate::hosts::protect)
+        });
+    }
+    Ok(serde_json::to_vec_pretty(&value)?)
+}
+
 fn keep_conflict(data: &Path, file: &str, side: &str, json: &str) -> io::Result<()> {
-    let value: Value = serde_json::from_str(json)?;
     let stamp = Local::now().format("%Y%m%d-%H%M%S");
     write_atomic(
         &data.join(format!("Sync/conflicts/{file}-{side}-{stamp}.json")),
-        &serde_json::to_vec_pretty(&value)?,
+        &sealed(file, json)?,
     )
 }
 
@@ -197,6 +236,12 @@ pub fn merge_settings(
     for &file in names {
         // Waiting for a restart: the local file is out of date until then.
         if pending(data, file).exists() {
+            continue;
+        }
+        // Lost but recoverable: a download must not take its place.
+        if !data.join(format!("{file}.json")).exists()
+            && data.join(format!("{file}.json.bak")).exists()
+        {
             continue;
         }
         let local = local_json(data, file)?;
@@ -232,7 +277,7 @@ pub fn merge_settings(
                 keep_conflict(data, file, "local", local)?;
                 result.conflicts += usize::from(!first_time);
             }
-            write_atomic(&pending(data, file), theirs.json.as_bytes())?;
+            write_atomic(&pending(data, file), &sealed(file, &theirs.json)?)?;
             state.pending_over.insert(file.into(), local_hash);
             state
                 .settings_local
@@ -268,7 +313,10 @@ pub fn apply_pending(data: &Path) -> Vec<String> {
     let Ok(dir) = fs::read_dir(data.join("Sync/pending")) else {
         return kept;
     };
-    let mut state = load_state(data);
+    // Without it, local changes made since the download cannot be told apart.
+    let Ok(mut state) = load_state(data) else {
+        return kept;
+    };
     for entry in dir.flatten() {
         let path = entry.path();
         let Some(name) = path.file_stem().and_then(|n| n.to_str()) else {
@@ -281,14 +329,15 @@ pub fn apply_pending(data: &Path) -> Vec<String> {
             Ok(true) => {}
             Ok(false) => kept.push(name.to_string()),
             Err(e) => {
-                eprintln!("failed to apply synced {name}.json: {e}");
+                let cause = crate::diag::Cause::io(&e);
+                crate::diag::error("sync", "apply-download", cause);
                 continue;
             }
         }
         state.pending_over.remove(name);
     }
     if let Err(e) = save_state(data, &state) {
-        eprintln!("failed to save sync state: {e}");
+        crate::diag::error("sync", "save-state", crate::diag::Cause::io(&e));
     }
     kept
 }
@@ -326,4 +375,61 @@ fn apply_one(data: &Path, name: &str, path: &Path, state: &State) -> io::Result<
     write_atomic(&target, &serde_json::to_vec_pretty(&json)?)?;
     fs::remove_file(path)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passwords_are_not_left_in_plain_text() {
+        let data = crate::safefile::testing::folder("sync-secrets");
+        let mine = r#"{"Hosts":[{"Password":"plain:local-marker"}]}"#;
+        fs::write(data.join("terminal.json"), mine).unwrap();
+        let theirs = SettingsFile {
+            json: r#"{"Hosts":[{"Password":"plain:remote-marker"}]}"#.into(),
+            updated: "2999-01-01T00:00:00Z".into(),
+        };
+        let mut doc = BTreeMap::from([("terminal".to_string(), theirs)]);
+        let merged = merge_settings(&data, &["terminal"], &mut doc, &mut State::default()).unwrap();
+        assert!(merged.downloaded);
+        let mut written = vec![pending(&data, "terminal")];
+        written.extend(
+            fs::read_dir(data.join("Sync/conflicts"))
+                .unwrap()
+                .map(|f| f.unwrap().path()),
+        );
+        assert_eq!(written.len(), 2);
+        for path in written {
+            assert!(!fs::read_to_string(path).unwrap().contains("marker"));
+        }
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn lost_files_are_not_replaced_and_a_lost_state_is_not_overwritten() {
+        let data = crate::safefile::testing::folder("sync-files");
+        fs::write(data.join("launcher.json.bak"), "{}").unwrap();
+        let theirs = SettingsFile {
+            json: r#"{"Groups":[]}"#.into(),
+            updated: Utc::now().to_rfc3339(),
+        };
+        let mut doc = BTreeMap::from([("launcher".to_string(), theirs)]);
+        let mut state = State::default();
+        let merged = merge_settings(&data, &["launcher"], &mut doc, &mut state).unwrap();
+        assert!(!merged.downloaded && !restart_needed(&data));
+
+        state.known_notes.insert("a".into());
+        state.known_clips.insert("b".into());
+        save_state(&data, &state).unwrap();
+        forget_known(&data, true, false).unwrap();
+        let state = load_state(&data).unwrap();
+        assert!(state.known_notes.is_empty() && state.known_clips.len() == 1);
+
+        let path = data.join("Sync/state.json");
+        let held = crate::safefile::testing::lock(&path);
+        assert!(load_state(&data).is_err());
+        drop(held);
+        fs::remove_dir_all(data).unwrap();
+    }
 }

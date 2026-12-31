@@ -162,6 +162,28 @@ impl Terminals {
         page
     }
 
+    /// What quitting would cut off.
+    pub fn busy(&self, cx: &App) -> Option<&'static str> {
+        let views = || {
+            self.tabs
+                .iter()
+                .flat_map(|t| &t.panes)
+                .map(|p| p.view.read(cx))
+        };
+        if views().any(|v| v.connected()) {
+            return Some("终端里有连接着的服务器");
+        }
+        if self
+            .tabs
+            .iter()
+            .any(|t| t.view().is_none() && t.files.is_some())
+        {
+            return Some("开着远程文件标签");
+        }
+        let shells: Vec<u32> = views().filter_map(|v| v.pid.get()).collect();
+        crate::win::any_has_child(&shells).then_some("终端里有正在运行的程序")
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some(tab) = self.tabs.get(self.active) {
             static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

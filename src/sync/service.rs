@@ -1,5 +1,6 @@
 //! The UI side of sync: settings, when to run, and serving the engine's requests.
 
+use crate::store::Kept;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
@@ -19,6 +20,7 @@ use crate::notes::Notes;
 pub static KEPT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 pub struct Syncer {
+    file: Kept,
     pub settings: Settings,
     pub status: String,
     pub running: bool,
@@ -43,8 +45,10 @@ impl Syncer {
                 k.join("、")
             )
         });
+        let (file, settings): (Kept, super::files::Settings) = Kept::json("sync");
         let mut this = Self {
-            settings: crate::store::load_json("sync"),
+            settings,
+            file,
             status: kept.unwrap_or_default(),
             running: false,
             restart: super::files::restart_needed(&crate::store::data_dir()),
@@ -55,8 +59,12 @@ impl Syncer {
             timer: None,
         };
         this.seen = this.fingerprint(cx);
+        // Settings that could not be read are not acted on until the user changes one.
+        if let Some(reason) = this.file.explain() {
+            this.status = format!("{reason}。修改任一同步设置后恢复同步");
+        }
         this.schedule(cx);
-        if this.settings.ready() {
+        if this.settings.ready() && !this.file.locked() {
             // The lists are still being set up.
             cx.spawn(async move |this, cx| this.update(cx, |this, cx| this.sync(cx)))
                 .detach();
@@ -65,7 +73,7 @@ impl Syncer {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = crate::store::save_json("sync", &self.settings) {
+        if let Err(e) = self.file.save_over(&mut self.settings) {
             self.status = format!("无法保存同步设置：{e}");
         }
         self.schedule(cx);
@@ -74,7 +82,7 @@ impl Syncer {
 
     fn schedule(&mut self, cx: &mut Context<Self>) {
         let minutes = u64::from(self.settings.interval_minutes);
-        self.timer = (minutes > 0 && self.settings.ready()).then(|| {
+        self.timer = (minutes > 0 && self.settings.ready() && !self.file.locked()).then(|| {
             cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor()
@@ -149,7 +157,23 @@ impl Syncer {
         if self.running {
             return;
         }
+        if let Some(reason) = self.file.explain().filter(|_| self.file.locked()) {
+            self.status = format!("{reason}。修改任一同步设置后恢复同步");
+            cx.notify();
+            return;
+        }
         self.soon = None;
+        // A list that was never read looks like everything in it was deleted.
+        let unread = [
+            (self.settings.notes && self.notes.read(cx).locked()).then_some("笔记"),
+            (self.settings.clipboard && self.clipboard.read(cx).unread()).then_some("剪贴板历史"),
+        ];
+        let unread: Vec<_> = unread.into_iter().flatten().collect();
+        if !unread.is_empty() {
+            self.status = format!("同步暂停：本机的{}还没有读出来", unread.join("、"));
+            cx.notify();
+            return;
+        }
         let (mut engine, mut requests) = match self.engine() {
             Ok(parts) => parts,
             Err(e) => {
@@ -204,10 +228,11 @@ impl Syncer {
         self.restart = super::files::restart_needed(&crate::store::data_dir());
         self.status = match result {
             Ok(report) => {
+                crate::diag::ok("sync", "run");
                 let now = chrono::Local::now();
                 self.settings.last_sync = Some(now.format("%Y-%m-%d %H:%M").to_string());
                 // Only the time: the settings may have been edited meanwhile, and are current.
-                let _ = crate::store::save_json("sync", &self.settings);
+                self.file.save(&self.settings);
                 let mut text = format!("已同步 {}", now.format("%H:%M"));
                 if !report.updated.is_empty() {
                     text += &format!("，更新了{}", report.updated.join("、"));
@@ -223,7 +248,10 @@ impl Syncer {
                 }
                 text
             }
-            Err(e) => format!("同步失败：{e}"),
+            Err(e) => {
+                crate::diag::error("sync", "run", crate::diag::Cause::OTHER);
+                format!("同步失败：{e}")
+            }
         };
         cx.notify();
     }

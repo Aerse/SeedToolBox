@@ -125,7 +125,7 @@ impl Engine {
 
     pub async fn run(&mut self) -> Result<Report, String> {
         self.dav.ensure_folder("").await?;
-        let mut state = files::load_state(&self.data);
+        let mut state = files::load_state(&self.data).map_err(io_error)?;
         let mut report = Report {
             updated: Vec::new(),
             conflicts: 0,

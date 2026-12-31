@@ -1,5 +1,6 @@
 //! What the menus and buttons do.
 
+use super::agent::Agent;
 use std::path::PathBuf;
 
 use gpui_kit::*;
@@ -33,6 +34,7 @@ impl Workbench {
 
     /// Opens the folder's window: the one there, else its parked tabs, else a new one.
     pub(super) fn show(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.touch(folder);
         if let Some(pane) = self.pane_mut(folder) {
             pane.minimized = false;
             self.arrange();
@@ -55,7 +57,33 @@ impl Workbench {
         }
     }
 
+    /// Notes that a folder was just used.
+    pub(super) fn touch(&mut self, folder: &str) {
+        if let Some(f) = self.data.folders.iter_mut().find(|f| f.id == folder) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            f.last_used = now.ok().map(|d| d.as_secs());
+        }
+    }
+
+    pub(super) fn toggle_favorite(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.data.folders.iter_mut().find(|f| f.id == id) {
+            f.favorite = !f.favorite;
+            cx.notify();
+        }
+    }
+
+    /// Only takes the folder out of 最近; the project and its conversations stay.
+    pub(super) fn forget_use(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.data.folders.iter_mut().find(|f| f.id == id) {
+            f.last_used = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn add_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return crate::toast::show("设置读取失败，暂时不能添加", cx);
+        }
         let path = if path.is_file() {
             path.parent().map(PathBuf::from).unwrap_or(path)
         } else {
@@ -116,6 +144,12 @@ impl Workbench {
                 if folder.resume { "是" } else { "否" }.to_string(),
                 Kind::Check,
             ),
+            ("分组（可留空）".to_string(), folder.group, Kind::Text),
+            (
+                "新页签运行的智能体（启动命令只用于 claude；已打开的页签不变）".to_string(),
+                Agent::parse(&folder.agent).map_or(folder.agent.clone(), |a| a.id().into()),
+                Kind::Choice(&["claude", "codex", "pi", "dsh"]),
+            ),
         ];
         let (this, id) = (cx.entity(), id.to_string());
         dialogs::typed_form(
@@ -133,8 +167,13 @@ impl Workbench {
                     if let Some(f) = this.data.folders.iter_mut().find(|f| f.id == id) {
                         f.name = values[0].trim().to_string();
                         f.path = path;
-                        f.command = values[2].trim().to_string();
+                        f.set_command(values[2].trim());
                         f.resume = values[3] == "是";
+                        f.group = values[4].trim().to_string();
+                        // An agent of a newer version stays unless another is chosen.
+                        if let Some(agent) = Agent::parse(&values[5]) {
+                            f.agent = agent.stored();
+                        }
                     }
                     cx.notify();
                 });
@@ -171,13 +210,7 @@ impl Workbench {
             move |values, _, cx| {
                 this.update(cx, |this, cx| {
                     this.data.shell = values[0].clone();
-                    let command = values[1].trim();
-                    this.data.default_command = if command.is_empty() {
-                        "claude"
-                    } else {
-                        command
-                    }
-                    .into();
+                    this.data.set_default_command(values[1].trim());
                     this.data.restore_on_startup = values[2] == "是";
                     cx.notify();
                 });

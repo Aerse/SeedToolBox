@@ -33,6 +33,10 @@ pub struct HashView {
 }
 
 impl HashView {
+    pub fn busy(&self, cx: &App) -> bool {
+        self.busy || self.batch.read(cx).running()
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
         let key = cx.new(|cx| InputState::new(window, cx).masked(true));

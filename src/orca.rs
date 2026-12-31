@@ -1,6 +1,7 @@
 //! Launching Orca, the separately installed agent workbench.
 
-use std::path::PathBuf;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
@@ -49,5 +50,47 @@ pub fn open() {
     if let Some(exe) = EXE.as_ref() {
         // Through Explorer, so Orca never inherits an elevated token from us.
         let _ = std::process::Command::new("explorer.exe").arg(exe).spawn();
+    }
+}
+
+/// Shows the project of `folder` through Orca's own command line, which only knows the
+/// projects added in Orca; nothing is added. Waits for Orca to answer.
+pub fn show_project(folder: &Path) -> bool {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Some(cli) = EXE
+        .as_ref()
+        .and_then(|exe| Some(exe.parent()?.join(r"resources\bin\orca.exe")))
+    else {
+        return false;
+    };
+    std::process::Command::new(cli)
+        .args([
+            "worktree",
+            "activate",
+            "--environment",
+            "local",
+            "--worktree",
+        ])
+        .arg(selector(folder))
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+fn selector(folder: &Path) -> std::ffi::OsString {
+    let mut selector = std::ffi::OsString::from("path:");
+    selector.push(folder);
+    selector
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_selected_by_its_path() {
+        let folder = Path::new(r"D:\a b\项目 & (1)");
+        assert_eq!(selector(folder), r"path:D:\a b\项目 & (1)");
     }
 }

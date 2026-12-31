@@ -21,6 +21,8 @@ use gpui_kit::*;
 
 use super::engine::Outcome;
 use super::model::{self, Data, Request, TabState};
+use crate::recovery::Recover;
+use crate::safefile::{Backoff, SafeFile};
 pub use inputs::Inputs;
 
 struct Tab {
@@ -34,7 +36,6 @@ struct Tab {
 
 pub struct ApiView {
     data: Data,
-    path: PathBuf,
     tabs: Vec<Tab>,
     active: usize,
     /// The tab to close once its "save as" dialog is accepted.
@@ -57,24 +58,58 @@ pub struct ApiView {
     panel: Option<AnyView>,
     status: String,
     save_task: Option<Task<()>>,
+    file: SafeFile,
+    /// Whether `.bak` can be restored.
+    backup: bool,
+    /// Why the last save did not work, and when to try again.
+    failed: Option<String>,
+    backoff: Backoff,
+    _retry: Task<()>,
+    _close: [Subscription; 2],
 }
 
 impl ApiView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let path = crate::store::data_dir().join("api.json");
-        let mut data = model::load(&path);
-        tree::add_samples(&mut data);
-        let saved = std::mem::take(&mut data.tabs);
+        Self::open(crate::store::data_dir().join("api.json"), window, cx)
+    }
+
+    fn open(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (file, data) = model::open(path);
+        let backup = file.has_backup(model::checked);
+        let data = match file.trouble() {
+            None => data.unwrap_or_else(|| {
+                let mut data = Data::default();
+                tree::add_samples(&mut data);
+                data
+            }),
+            // Shown only; the file refuses to be written.
+            Some(_) => file.backup(model::checked).unwrap_or_default(),
+        };
+        let retry = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |this, cx| this.retry(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        // Typing just before the window or the program closes is still unwritten.
+        let close = [
+            cx.on_app_quit(|this: &mut Self, _| {
+                this.close();
+                async {}
+            }),
+            cx.on_release(|this: &mut Self, _| this.close()),
+        ];
         let inputs = Inputs::new(window, cx);
         let filter = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx).placeholder("搜索请求")
         });
         let filtering = cx.observe(&filter, |_, _, cx| cx.notify());
         let mut this = Self {
-            active: data.active_tab,
+            active: 0,
             closing: None,
             data,
-            path,
             tabs: Vec::new(),
             next_key: 0,
             inputs,
@@ -90,16 +125,80 @@ impl ApiView {
             panel: None,
             status: "就绪".into(),
             save_task: None,
+            file,
+            backup,
+            failed: None,
+            backoff: Default::default(),
+            _retry: retry,
+            _close: close,
         };
-        for tab in saved {
-            this.push_tab(tab.request_id, tab.draft);
-        }
-        if this.tabs.is_empty() {
-            this.push_tab(String::new(), Request::default());
-        }
-        this.active = this.active.min(this.tabs.len() - 1);
-        this.load_inputs(window, cx);
+        this.open_tabs(window, cx);
         this
+    }
+
+    /// Shows the tabs `data` carries.
+    fn open_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let Some(sending) = &tab.sending {
+                sending.abort();
+            }
+        }
+        self.tabs.clear();
+        for tab in std::mem::take(&mut self.data.tabs) {
+            self.push_tab(tab.request_id, tab.draft);
+        }
+        if self.tabs.is_empty() {
+            self.push_tab(String::new(), Request::default());
+        }
+        self.active = self.data.active_tab.min(self.tabs.len() - 1);
+        self.closing = None;
+        self.panel = None;
+        self.load_inputs(window, cx);
+    }
+
+    fn recover(&mut self, way: Recover, window: &mut Window, cx: &mut Context<Self>) {
+        // What was never saved is about to be replaced on screen.
+        if self.failed.is_some() && !crate::recovery::locked(&self.file) {
+            let kept = model::stored(self.snapshot())
+                .map(|text| crate::store::set_unsaved(self.file.path(), text.as_bytes()));
+            self.data.tabs.clear();
+            if !matches!(kept, Ok(Ok(()))) {
+                return self.say("未保存的改动另存失败，没有重读", cx);
+            }
+        }
+        let path = self.file.path().to_path_buf();
+        let data = match way {
+            Recover::Retry => {
+                let (file, data) = model::open(path);
+                self.file = file;
+                match self.file.trouble() {
+                    Some(_) => return self.say("还是读不出来", cx),
+                    None => data.unwrap_or_default(),
+                }
+            }
+            Recover::Backup => match self.file.restore_backup(model::checked) {
+                Ok(data) => data,
+                Err(error) => return self.say(format!("恢复失败：{error}"), cx),
+            },
+            Recover::Empty => match self.file.start_over() {
+                Ok(()) => Data::default(),
+                Err(error) => return self.say(format!("操作失败：{error}"), cx),
+            },
+        };
+        self.data = data;
+        self.backup = self.file.has_backup(model::checked);
+        self.failed = None;
+        self.backoff.succeeded();
+        self.save_task = None;
+        self.open_tabs(window, cx);
+        self.say("已重新载入", cx);
+    }
+
+    /// The warning above the page, while the file cannot be used or saved.
+    fn bar(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let failed = self.failed.as_deref();
+        let failed = failed.filter(|_| !crate::recovery::locked(&self.file));
+        crate::recovery::bar(&self.file, self.backup, true, failed, cx, Self::recover)
     }
 
     fn push_tab(&mut self, request_id: String, draft: Request) {
@@ -122,8 +221,8 @@ impl ApiView {
         cx.notify();
     }
 
-    /// Writes the data file now.
-    fn persist(&mut self) {
+    /// `data` with the open tabs; the caller clears them again.
+    fn snapshot(&mut self) -> &Data {
         self.data.tabs = self
             .tabs
             .iter()
@@ -133,10 +232,54 @@ impl ApiView {
             })
             .collect();
         self.data.active_tab = self.active;
-        if let Err(error) = model::save(&self.data, &self.path) {
-            self.status = format!("保存失败：{error}");
+        &self.data
+    }
+
+    /// Writes the data file now.
+    fn persist(&mut self) {
+        self.snapshot();
+        match model::save(&self.data, &mut self.file) {
+            Ok(()) => {
+                if self.failed.take().is_some() {
+                    self.status = "已保存".into();
+                }
+                self.backoff.succeeded();
+            }
+            Err(error) => {
+                self.status = format!("保存失败：{error}");
+                self.failed = Some(error.to_string());
+                self.backoff.failed();
+            }
         }
         self.data.tabs.clear();
+    }
+
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        if self.failed.is_some() && self.file.trouble().is_none() && !self.backoff.waiting() {
+            self.persist();
+            cx.notify();
+        }
+    }
+
+    fn close(&mut self) {
+        if self.save_task.take().is_none() && self.failed.is_none()
+            || crate::recovery::locked(&self.file)
+        {
+            return;
+        }
+        self.persist();
+        if self.failed.is_some() {
+            let text = model::stored(self.snapshot());
+            self.data.tabs.clear();
+            match text {
+                Ok(text) => {
+                    crate::store::rescue(self.file.path(), text.as_bytes(), self.failed.as_deref())
+                }
+                Err(e) => crate::win::alert(&format!("API 数据没有保存：{e}")),
+            }
+            // Said once.
+            self.failed = None;
+        }
     }
 
     /// Writes the data file once typing pauses.
@@ -145,7 +288,17 @@ impl ApiView {
             cx.background_executor()
                 .timer(Duration::from_millis(600))
                 .await;
-            let _ = this.update(cx, |this, _| this.persist());
+            let _ = this.update(cx, |this, cx| {
+                this.save_task = None;
+                this.persist();
+                if this.failed.is_some() {
+                    cx.notify();
+                }
+            });
         }));
     }
 }
+
+#[cfg(test)]
+#[path = "view_test.rs"]
+mod tests;

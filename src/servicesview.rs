@@ -400,12 +400,21 @@ impl Render for ServicesView {
         } else {
             self.service_pane(cx)
         };
+        let bar = services::kept().bar(cx, |this: &mut Self, way, _, cx| {
+            match services::recover(way) {
+                Ok(()) => this.message = None,
+                Err(e) => this.message = Some(e),
+            }
+            this.items = services::items();
+            cx.notify();
+        });
         div()
             .size_full()
             .flex()
             .flex_col()
             .gap_2()
             .p_4()
+            .children(bar)
             .children(crate::style::heading(
                 window,
                 "本地服务",

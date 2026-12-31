@@ -26,6 +26,49 @@ pub(super) fn grid(count: usize) -> Vec<[f64; 4]> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Layout {
+    /// Columns and rows.
+    Grid(usize, usize),
+    /// One large window on the left, the others beside it.
+    Main,
+}
+
+const MAIN_W: f64 = 0.6;
+
+/// Shares for `count` windows, the one in use first. An area of `size` pixels too small
+/// for the layout gets fewer cells; windows beyond the cells lie under the first ones.
+pub(super) fn arranged(layout: Layout, count: usize, size: (f32, f32)) -> Vec<[f64; 4]> {
+    let fit_cols = ((size.0 / MIN_W) as usize).max(1);
+    let fit_rows = ((size.1 / MIN_H) as usize).max(1);
+    let cells = |count: usize, cols: usize, rows: usize, left: f64, width: f64| {
+        let (w, h) = (width / cols as f64, 1. / rows as f64);
+        (0..count)
+            .map(|i| {
+                let i = i % (cols * rows);
+                [left + (i % cols) as f64 * w, (i / cols) as f64 * h, w, h]
+            })
+            .collect::<Vec<_>>()
+    };
+    match layout {
+        Layout::Grid(cols, rows) => cells(count, cols.min(fit_cols), rows.min(fit_rows), 0., 1.),
+        Layout::Main if count < 2 => cells(count, 1, 1, 0., 1.),
+        Layout::Main => {
+            let side = f64::from(size.0) * (1. - MAIN_W);
+            if side < f64::from(MIN_W) {
+                return arranged(Layout::Grid(1, count), count, size);
+            }
+            let others = count - 1;
+            let two = others > fit_rows.min(4) && side >= 2. * f64::from(MIN_W);
+            let cols = if two { 2 } else { 1 };
+            let rows = others.div_ceil(cols).min(fit_rows);
+            let mut all = vec![[0., 0., MAIN_W, 1.]];
+            all.extend(cells(others, cols, rows, MAIN_W, 1. - MAIN_W));
+            all
+        }
+    }
+}
+
 /// The new place and size after dragging the edges `(x, y)` by `(dx, dy)` shares.
 pub(super) fn resize(r: [f64; 4], edges: (i8, i8), d: (f64, f64), min: (f64, f64)) -> [f64; 4] {
     let axis = |at: f64, len: f64, edge: i8, d: f64, min: f64| match edge {
@@ -74,6 +117,28 @@ impl Workbench {
             .collect();
         for (folder, rect) in shown.iter().zip(grid(shown.len())) {
             self.set_rect(folder, rect);
+        }
+    }
+
+    /// Places the windows on screen as chosen and keeps them there.
+    pub(super) fn apply_layout(&mut self, layout: Layout) {
+        self.data.auto_arrange = false;
+        let shown: Vec<String> = self
+            .z
+            .iter()
+            .rev()
+            .filter(|f| self.panes.iter().any(|p| p.folder == **f && !p.minimized))
+            .cloned()
+            .collect();
+        let size = (
+            f32::from(self.area.size.width),
+            f32::from(self.area.size.height),
+        );
+        for (folder, rect) in shown.iter().zip(arranged(layout, shown.len(), size)) {
+            self.set_rect(folder, rect);
+        }
+        for pane in &mut self.panes {
+            pane.maximized = false;
         }
     }
 
@@ -181,12 +246,13 @@ impl Workbench {
     }
 
     /// Ends a folder's window; its Claude tabs come back the next time it is shown.
-    fn close_pane(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_pane(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.panes.iter().find(|p| p.folder == folder) {
             let parked = pane.tabs.iter().filter(|t| !t.shell).map(|t| Parked {
                 id: t.id.clone(),
                 folder: folder.to_string(),
                 session_id: t.session_id.clone(),
+                agent: t.agent.clone(),
                 shell: false,
             });
             self.data.parked.extend(parked);
@@ -216,7 +282,7 @@ impl Workbench {
         }
         let title = self.folder(folder).map(|f| f.title()).unwrap_or_default();
         let text = format!(
-            "关闭「{title}」窗口？{running} 个 Claude 会结束，下次点这个文件夹时接着这些会话。"
+            "关闭「{title}」窗口？{running} 个智能体会结束，下次点这个文件夹时重新打开这些页签。"
         );
         let (this, folder) = (cx.entity(), folder.to_string());
         dialogs::confirm(text, window, cx, move |window, cx| {
@@ -239,7 +305,9 @@ impl Workbench {
     }
 
     pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.save(cx);
+        self.flush(cx);
+        // Nothing can have been edited while the file could not be read.
+        let lost = !self.locked() && self.unsaved();
         let running = self
             .panes
             .iter()
@@ -249,12 +317,19 @@ impl Workbench {
                 !view.exited && !view.pending
             })
             .count();
-        if running == 0 {
+        if running == 0 && !lost {
             return true;
         }
-        let text = format!(
-            "还有 {running} 个终端在运行，关闭窗口会结束它们（Claude 会话下次可以接着）。\n是：关闭 / 否：最小化"
-        );
+        let mut text = String::new();
+        if lost {
+            text += "设置还没有保存成功，关闭窗口会丢掉这次的改动。\n";
+        }
+        if running > 0 {
+            text += &format!(
+                "还有 {running} 个终端在运行，关闭窗口会结束它们（智能体页签下次会重新打开）。\n"
+            );
+        }
+        text += "是：关闭 / 否：最小化";
         let this = cx.entity();
         dialogs::yes_no_cancel(
             text,
@@ -262,7 +337,7 @@ impl Workbench {
             cx,
             move |window, cx| {
                 this.update(cx, |this, cx| {
-                    this.save(cx);
+                    this.flush(cx);
                     for pane in &this.panes {
                         Self::end_tabs(pane, cx);
                     }
@@ -277,6 +352,47 @@ impl Workbench {
 
 #[cfg(test)]
 mod tests {
+    use super::{Layout, MIN_H, MIN_W, arranged};
+
+    #[test]
+    fn layouts_stay_on_screen_and_usable() {
+        let layouts = [
+            Layout::Grid(2, 2),
+            Layout::Grid(3, 2),
+            Layout::Grid(3, 3),
+            Layout::Main,
+        ];
+        for size in [
+            (0., 0.),
+            (300., 200.),
+            (760., 400.),
+            (1400., 900.),
+            (3400., 1300.),
+        ] {
+            for layout in layouts {
+                for count in [0, 1, 4, 6, 9, 14] {
+                    let rects = arranged(layout, count, size);
+                    assert_eq!(rects.len(), count);
+                    for [x, y, w, h] in rects {
+                        assert!(x >= 0. && y >= 0. && w > 0. && h > 0.);
+                        assert!(x + w <= 1.000_001 && y + h <= 1.000_001);
+                        // Never narrower or lower than a window may be, if the area is not.
+                        assert!(w * f64::from(size.0) >= f64::from(MIN_W.min(size.0)) - 0.01);
+                        assert!(h * f64::from(size.1) >= f64::from(MIN_H.min(size.1)) - 0.01);
+                    }
+                }
+            }
+        }
+        let six = arranged(Layout::Grid(3, 2), 6, (1400., 900.));
+        assert_eq!(six[4], [1. / 3., 0.5, 1. / 3., 0.5]);
+        // The seventh lies under the first, which is the one in use.
+        assert_eq!(arranged(Layout::Grid(3, 2), 7, (1400., 900.))[6], six[0]);
+        assert_eq!(
+            arranged(Layout::Main, 3, (1400., 900.))[2],
+            [0.6, 0.5, 0.4, 0.5]
+        );
+    }
+
     #[test]
     fn tiles_and_resizes() {
         assert_eq!(super::grid(1), [[0., 0., 1., 1.]]);

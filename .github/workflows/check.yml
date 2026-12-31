@@ -1,0 +1,14 @@
+# Run by hand only; turning on automatic runs is a separate decision.
+name: check
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+      - run: rustup override set 1.101.0
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check.ps1

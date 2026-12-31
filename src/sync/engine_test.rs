@@ -143,7 +143,7 @@ fn two_computers_share_notes_clips_images_and_settings() {
                 tokio::spawn(serve(socket, shared.clone()));
             }
         });
-        let root = std::env::temp_dir().join(format!("sync-test-{}", std::process::id()));
+        let root = crate::safefile::testing::folder("sync");
         let (a, b) = (root.join("a"), root.join("b"));
         std::fs::create_dir_all(a.join("Clipboard")).unwrap();
         std::fs::create_dir_all(&b).unwrap();

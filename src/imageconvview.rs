@@ -49,6 +49,10 @@ pub struct ImageConvertView {
 }
 
 impl ImageConvertView {
+    pub fn busy(&self) -> bool {
+        self.running
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut field = |value: &'static str| {
             cx.new(|cx| {

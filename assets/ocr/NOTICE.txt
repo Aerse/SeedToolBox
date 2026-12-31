@@ -1,0 +1,5 @@
+det.onnx, rec.onnx, keys.txt: PaddleOCR PP-OCRv4 (https://github.com/PaddlePaddle/PaddleOCR), Apache License 2.0, see PaddleOCR-LICENSE.txt.
+Who converted the models to ONNX was not recorded.
+
+onnxruntime.dll: ONNX Runtime 1.20.1 by Microsoft (https://github.com/microsoft/onnxruntime), MIT License,
+see OnnxRuntime-LICENSE.txt and OnnxRuntime-ThirdPartyNotices.txt.

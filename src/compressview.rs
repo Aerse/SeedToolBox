@@ -82,6 +82,10 @@ fn show(path: &Path) {
 }
 
 impl CompressView {
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let quality = cx.new(|cx| {
             let mut state = InputState::new(window, cx);

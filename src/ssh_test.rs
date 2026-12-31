@@ -640,7 +640,7 @@ fn private_key_with_and_without_a_passphrase() {
             ("rsa", "rsa", "open", 1),
             ("ecdsa", "ecdsa", "", 0),
         ] {
-            let path = std::env::temp_dir().join(format!("stb-{name}-{}", std::process::id()));
+            let path = crate::safefile::testing::folder("key").join(name);
             let made = std::process::Command::new("ssh-keygen")
                 .args(["-q", "-t", kind, "-N", phrase, "-f"])
                 .arg(&path)
@@ -656,7 +656,7 @@ fn private_key_with_and_without_a_passphrase() {
             with_key.key_passphrase = "plain:open".into();
             assert!(login(with_key, "", "ready").await.is_empty());
             std::fs::remove_file(path.with_extension("pub")).unwrap();
-            std::fs::remove_file(path).unwrap();
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         }
     });
 }

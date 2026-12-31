@@ -140,19 +140,25 @@ impl Default for Settings {
     }
 }
 
-pub fn settings() -> Settings {
-    let mut settings: Settings = crate::store::load_json(FILE);
+fn migrate(settings: &mut Settings) {
     // The recording hotkey's former default.
     if settings.record_hotkey == "Ctrl+Alt+V" {
         settings.record_hotkey = "Alt+Shift+E".into();
     }
+}
+
+pub fn settings() -> Settings {
+    let mut settings: Settings = crate::store::load_json(FILE);
+    migrate(&mut settings);
     settings
 }
 
 pub fn update(change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
-    let mut settings = settings();
-    change(&mut settings);
-    crate::store::save_json(FILE, &settings)
+    crate::store::update_json(FILE, |settings| {
+        migrate(settings);
+        change(settings);
+    })
+    .map(|_| ())
 }
 
 pub fn add_color(color: Rgb) -> std::io::Result<()> {

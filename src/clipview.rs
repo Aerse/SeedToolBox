@@ -364,7 +364,7 @@ impl Page {
                     h.settings.max_items = max;
                     h.settings.expire_days = days;
                     h.settings.ignored_processes = values[4].clone();
-                    h.save_settings(cx);
+                    let _ = h.save_settings(cx);
                 });
                 true
             },
@@ -382,6 +382,12 @@ impl Render for Page {
         let recording = history.settings.enabled;
         let tags = history.all_tags();
         let hotkey = history.settings.hotkey.clone();
+        let (kept, unread) = (history.kept.clone(), history.unread());
+        let unread = unread.then(|| history.trouble().unwrap_or_default());
+        let bar = kept.bar(cx, |this: &mut Self, way, _, cx| {
+            this.history
+                .update(cx, |history, cx| history.recover(way, cx));
+        });
         let current = self.current(cx);
         let has = current.is_some();
         let pin = current.as_ref().is_some_and(|e| e.pinned);
@@ -558,6 +564,8 @@ impl Render for Page {
             .flex_col()
             .gap_2()
             .p_3()
+            .children(bar)
+            .children(unread.map(|text| div().text_sm().text_color(rgb(0xb45309)).child(text)))
             .child(Input::new(&self.search))
             .child(toolbar)
             .child(chips)
@@ -914,7 +922,7 @@ impl Render for Quick {
                                 let on = *on;
                                 this.history.update(cx, |h, cx| {
                                     h.settings.enabled = on;
-                                    h.save_settings(cx);
+                                    let _ = h.save_settings(cx);
                                 });
                             })),
                     )
@@ -926,7 +934,7 @@ impl Render for Quick {
                                 let on = *on;
                                 this.history.update(cx, |h, cx| {
                                     h.settings.auto_paste = on;
-                                    h.save_settings(cx);
+                                    let _ = h.save_settings(cx);
                                 });
                             })),
                     )

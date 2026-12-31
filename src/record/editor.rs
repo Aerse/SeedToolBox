@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,8 +62,16 @@ struct Editor {
     focus: FocusHandle,
 }
 
+/// Editors still holding a recording.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+
+pub fn open_count() -> usize {
+    OPEN.load(SeqCst)
+}
+
 impl Drop for Editor {
     fn drop(&mut self) {
+        OPEN.fetch_sub(1, SeqCst);
         // The preview holds the file open; let it go first.
         self.preview = Preview::new(PathBuf::new(), 0, 0);
         let _ = std::fs::remove_file(&self.clip.path);
@@ -112,6 +120,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        OPEN.fetch_add(1, SeqCst);
         let settings = screen::settings().record;
         let preview = Preview::new(clip.path.clone(), clip.width, clip.height);
         let delay = cx.new(|cx| InputState::new(window, cx).placeholder("毫秒"));

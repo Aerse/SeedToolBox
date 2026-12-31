@@ -40,6 +40,10 @@ pub fn hotkeys() -> BTreeMap<String, String> {
     crate::store::load_json(FILE)
 }
 
-pub fn save_hotkeys(map: &BTreeMap<String, String>) -> Result<(), String> {
-    crate::store::save_json(FILE, map).map_err(|e| format!("保存失败：{e}"))
+pub fn set_hotkey(id: &str, text: String) -> Result<(), String> {
+    crate::store::update_json(FILE, |map: &mut BTreeMap<String, String>| {
+        map.insert(id.into(), text);
+    })
+    .map(|_| ())
+    .map_err(|e| format!("保存失败：{e}"))
 }

@@ -95,6 +95,10 @@ pub fn open(image: RgbaImage, region: Option<Area>, cx: &mut App) {
     .detach();
 }
 
+pub fn any(cx: &mut App) -> bool {
+    !all(cx).is_empty()
+}
+
 /// The open pins; closed ones are forgotten.
 fn all(cx: &mut App) -> Vec<WindowHandle<Pin>> {
     let mut pins = std::mem::take(&mut cx.default_global::<Pins>().0);

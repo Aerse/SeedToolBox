@@ -156,7 +156,7 @@ impl HostsView {
         }
     }
 
-    fn dirty(&self, cx: &App) -> bool {
+    pub fn dirty(&self, cx: &App) -> bool {
         self.current_lines(cx) != self.saved
     }
 

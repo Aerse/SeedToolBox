@@ -32,25 +32,9 @@ fn favorites_path() -> std::path::PathBuf {
     crate::store::data_dir().join("regex-favorites.json")
 }
 
-fn load_favorites() -> Vec<Favorite> {
-    let Ok(json) = std::fs::read_to_string(favorites_path()) else {
-        return Vec::new();
-    };
-    serde_json::from_str(json.trim_start_matches('\u{feff}')).unwrap_or_else(|_| {
-        // Keep the unreadable file aside so the next save doesn't destroy it.
-        let _ = std::fs::copy(
-            favorites_path(),
-            favorites_path().with_extension("json.broken"),
-        );
-        Vec::new()
-    })
-}
-
-fn save_favorites(list: &[Favorite]) -> std::io::Result<()> {
-    std::fs::create_dir_all(crate::store::data_dir())?;
-    let tmp = favorites_path().with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(list)?)?;
-    std::fs::rename(tmp, favorites_path())
+/// Changes the list the file holds now, so one that could not be read is never replaced.
+fn update_favorites(change: impl FnOnce(&mut Vec<Favorite>)) -> std::io::Result<Vec<Favorite>> {
+    crate::store::update_at(favorites_path(), change)
 }
 
 pub struct RegexView {
@@ -101,7 +85,7 @@ impl RegexView {
             tab: 0,
             text: SharedString::default(),
             outcome: None,
-            favorites: load_favorites(),
+            favorites: crate::store::open_at(favorites_path()).1,
             status: String::new(),
             version: 0,
             _subscriptions: subscriptions,
@@ -221,15 +205,21 @@ impl RegexView {
             replace: self.replace.read(cx).value().to_string(),
             options: self.options,
         };
-        let existing = self.favorites.iter().position(|f| f.name == name);
-        match existing {
-            Some(i) => self.favorites[i] = favorite,
-            None => self.favorites.push(favorite),
-        }
-        self.status = match save_favorites(&self.favorites) {
-            Ok(()) if existing.is_some() => format!("已更新收藏“{name}”"),
-            Ok(()) => format!("已收藏“{name}”"),
-            Err(error) => format!("保存收藏失败：{error}"),
+        let existed = self.favorites.iter().any(|f| f.name == name);
+        let saved = update_favorites(|list| match list.iter().position(|f| f.name == name) {
+            Some(i) => list[i] = favorite,
+            None => list.push(favorite),
+        });
+        self.status = match saved {
+            Ok(list) => {
+                self.favorites = list;
+                if existed {
+                    format!("已更新收藏“{name}”")
+                } else {
+                    format!("已收藏“{name}”")
+                }
+            }
+            Err(error) => return self.say_failed(error, cx),
         };
         self.name
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -251,11 +241,21 @@ impl RegexView {
     }
 
     fn remove_favorite(&mut self, index: usize, cx: &mut Context<Self>) {
-        let removed = self.favorites.remove(index);
-        self.status = match save_favorites(&self.favorites) {
-            Ok(()) => format!("已删除“{}”", removed.name),
-            Err(error) => format!("保存收藏失败：{error}"),
+        let Some(name) = self.favorites.get(index).map(|f| f.name.clone()) else {
+            return;
         };
+        match update_favorites(|list| list.retain(|f| f.name != name)) {
+            Ok(list) => {
+                self.favorites = list;
+                self.status = format!("已删除“{name}”");
+                cx.notify();
+            }
+            Err(error) => self.say_failed(error, cx),
+        }
+    }
+
+    fn say_failed(&mut self, error: std::io::Error, cx: &mut Context<Self>) {
+        self.status = format!("保存收藏失败：{error}");
         cx.notify();
     }
 

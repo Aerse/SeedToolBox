@@ -499,6 +499,7 @@ impl Render for ApiView {
         let browsing = narrow && self.browsing;
         let request = self.request_pane(cx).into_any_element();
         let response = self.response_pane(cx).into_any_element();
+        let bar = self.bar(cx);
         let split = div()
             .flex_1()
             .min_h_0()
@@ -507,8 +508,10 @@ impl Render for ApiView {
             .gap_1()
             .child(div().flex_1().min_h_0().min_w_0().child(request))
             .child(div().flex_1().min_h_0().min_w_0().child(response));
-        div()
-            .size_full()
+        let page = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .when(narrow, |d| d.flex_col())
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
@@ -588,7 +591,13 @@ impl Render for ApiView {
                         })
                         .child(div().child(self.status.clone())),
                 )
-            })
+            });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(bar)
+            .child(page)
     }
 }
 

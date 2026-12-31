@@ -1,7 +1,7 @@
 //! Clipboard history kept in `Data\Clipboard`, readable by the C# version: history.json is
 //! DPAPI-encrypted, settings are in clipboard.json.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,10 +12,13 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 use crate::clipwin::{self, Content, Put};
+use crate::recovery::Recover;
+use crate::store::Kept;
 use crate::sync::{
     engine::Clips,
     merge::{Changes, Item},
 };
+use crate::win;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "PascalCase", default)]
@@ -95,12 +98,12 @@ pub fn folder() -> PathBuf {
 /// The version guards against an older snapshot overwriting a newer one.
 static WRITTEN: Mutex<u64> = Mutex::new(0);
 
-fn write(entries: &[Entry], version: u64) {
+fn write(folder: &Path, entries: &[Entry], version: u64) -> Result<(), String> {
     let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     if version <= *written {
-        return;
+        return Ok(());
     }
-    let path = folder().join("history.json");
+    let path = folder.join("history.json");
     let tmp = path.with_extension("json.tmp");
     let result = serde_json::to_vec(entries)
         .map_err(std::io::Error::other)
@@ -108,20 +111,56 @@ fn write(entries: &[Entry], version: u64) {
             // History may hold passwords; only this Windows user can read it back.
             let data = crate::hosts::dpapi(&json, true)
                 .ok_or_else(|| std::io::Error::other("DPAPI failed"))?;
-            std::fs::create_dir_all(folder())?;
+            std::fs::create_dir_all(folder)?;
             std::fs::write(&tmp, data)?;
             std::fs::rename(&tmp, &path)
         });
-    match result {
-        Ok(()) => *written = version,
-        Err(e) => eprintln!("failed to save clipboard history: {e}"),
+    result.map_err(|e| e.to_string())?;
+    *written = version;
+    Ok(())
+}
+
+/// Call when history.json may have been lost or set aside: sync must not take what is
+/// missing from it as deleted.
+fn forget_if_lost(folder: &Path) -> Result<(), String> {
+    if folder.join("history.json").exists() {
+        return Ok(());
+    }
+    match folder.parent() {
+        Some(data) => crate::sync::files::forget_known(data, false, true)
+            .map_err(|e| format!("同步记录更新失败：{e}")),
+        None => Ok(()),
     }
 }
 
-fn load() -> Vec<Entry> {
-    let path = folder().join("history.json");
-    let Ok(bytes) = std::fs::read(&path) else {
-        return Vec::new();
+/// `new`, recorded while the file could not be read, ahead of what it holds.
+fn merged(mut saved: Vec<Entry>, new: Vec<Entry>) -> Vec<Entry> {
+    for mut entry in new.into_iter().rev() {
+        if let Some(at) = saved.iter().position(|e| e.hash == entry.hash) {
+            let old = saved.remove(at);
+            entry.pinned |= old.pinned;
+            if entry.tags.is_empty() {
+                entry.tags = old.tags;
+            }
+        }
+        saved.insert(0, entry);
+    }
+    saved
+}
+
+/// An error when the file is there but cannot be read, so that it is not replaced.
+fn load(folder: &Path) -> Result<Vec<Entry>, String> {
+    load_keeping(folder, &[])
+}
+
+/// [`load`], not deleting the pictures of `others`.
+fn load_keeping(folder: &Path, others: &[Entry]) -> Result<Vec<Entry>, String> {
+    let path = folder.join("history.json");
+    let failed = |e: std::io::Error| format!("无法读取剪贴板历史 {}：{e}", path.display());
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(failed(e)),
     };
     // Old versions wrote plain JSON.
     let json = match bytes.first() {
@@ -135,17 +174,18 @@ fn load() -> Vec<Entry> {
     let Some(mut entries) = parsed else {
         // Keep the unreadable file and its pictures instead of overwriting it.
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let _ = std::fs::rename(&path, path.with_extension(format!("json.bad-{stamp}")));
-        return Vec::new();
+        std::fs::rename(&path, path.with_extension(format!("json.bad-{stamp}"))).map_err(failed)?;
+        return Ok(Vec::new());
     };
-    entries.retain(|e| e.image.as_ref().is_none_or(|i| folder().join(i).is_file()));
-    delete_orphans(&entries);
-    entries
+    entries.retain(|e| e.image.as_ref().is_none_or(|i| folder.join(i).is_file()));
+    let all: Vec<&Entry> = entries.iter().chain(others).collect();
+    delete_orphans(folder, &all);
+    Ok(entries)
 }
 
 /// Pictures no entry refers to, left behind by a failed save or a crash.
-fn delete_orphans(entries: &[Entry]) {
-    let Ok(dir) = std::fs::read_dir(folder()) else {
+fn delete_orphans(folder: &Path, entries: &[&Entry]) {
+    let Ok(dir) = std::fs::read_dir(folder) else {
         return;
     };
     for file in dir.flatten() {
@@ -198,6 +238,9 @@ fn apply_entries(entries: &mut Vec<Entry>, update: Vec<Entry>, add: Vec<Entry>) 
 
 pub struct History {
     pub settings: Settings,
+    pub kept: Kept,
+    /// Why history.json could not be read. It is not written until it has been.
+    unread: Option<String>,
     /// Newest first.
     pub entries: Vec<Entry>,
     /// What the watcher thread skips; None pauses it.
@@ -212,7 +255,7 @@ pub struct History {
 
 impl History {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let settings: Settings = crate::store::load_json("clipboard");
+        let (kept, settings): (Kept, Settings) = Kept::json("clipboard");
         let ignored = Arc::new(Mutex::new(settings.ignored()));
         let (sender, mut receiver) = mpsc::unbounded();
         let shared = ignored.clone();
@@ -240,45 +283,93 @@ impl History {
         })
         .detach();
         cx.on_app_quit(|this, _| {
-            if this.save_task.take().is_some() {
-                write(&this.entries, this.version);
+            if this.save_task.take().is_some()
+                && this.unread.is_none()
+                && let Err(e) = write(&folder(), &this.entries, this.version)
+            {
+                // Not saved anywhere else: the history is private and only kept encrypted.
+                let _ = crate::sync::files::forget_known(&crate::store::data_dir(), false, true);
+                win::alert(&format!("最近的剪贴板记录没有保存成功：{e}"));
             }
             async {}
         })
         .detach();
+        let loaded = load(&folder()).and_then(|e| forget_if_lost(&folder()).map(|_| e));
+        let (entries, unread) = match loaded {
+            Ok(entries) => (entries, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         let mut this = Self {
             settings,
-            entries: load(),
+            kept,
+            unread,
+            entries,
             ignored,
             copied: None,
             version: 0,
             save_task: None,
             trimmed: Vec::new(),
         };
+        if this.unread.is_some() {
+            crate::store::retry_until(cx, |this: &mut Self, cx| {
+                if this.unread.is_some() && this.read_again(&folder()) {
+                    this.expire(cx);
+                    cx.notify();
+                }
+                this.unread.is_none()
+            })
+            .detach();
+        }
         this.expire(cx);
         this
     }
 
     /// Writes history.json a second after the last change, off the UI thread.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        if self.unread.is_some() && !self.read_again(&folder()) {
+            cx.notify();
+            return;
+        }
         self.version += 1;
         let version = self.version;
         self.save_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            let Ok(snapshot) = this.update(cx, |this, _| this.entries.clone()) else {
-                return;
-            };
-            cx.background_executor()
-                .spawn(async move { write(&snapshot, version) })
-                .await;
+            let mut wait = Duration::from_secs(1);
+            loop {
+                cx.background_executor().timer(wait).await;
+                let Ok(snapshot) = this.update(cx, |this, _| this.entries.clone()) else {
+                    return;
+                };
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { write(&folder(), &snapshot, version) })
+                    .await;
+                let Err(error) = result else { return };
+                // Said at the first failure, then retried quietly, ever more slowly.
+                if wait == Duration::from_secs(1) {
+                    let text = format!("剪贴板历史没有保存成功：{error}");
+                    if this
+                        .update(cx, |_, cx| crate::toast::show(text, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                wait = (wait * 2).min(Duration::from_secs(60));
+            }
         }));
         cx.notify();
     }
 
-    pub fn save_settings(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = crate::store::save_json("clipboard", &self.settings) {
-            eprintln!("failed to save clipboard settings: {e}");
+    pub fn save_settings(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let saved = self.kept.save_over(&mut self.settings);
+        if let Err(e) = &saved {
+            crate::toast::show(e.clone(), cx);
         }
+        self.apply_settings(cx);
+        saved
+    }
+
+    fn apply_settings(&mut self, cx: &mut Context<Self>) {
         if let Ok(mut ignored) = self.ignored.lock() {
             *ignored = self.settings.ignored();
         }
@@ -286,8 +377,46 @@ impl History {
         cx.notify();
     }
 
+    pub fn recover(&mut self, way: Recover, cx: &mut Context<Self>) {
+        match self.kept.recover(way, &self.settings) {
+            Ok(settings) => {
+                self.settings = settings;
+                self.apply_settings(cx);
+            }
+            Err(e) => crate::toast::show(e, cx),
+        }
+    }
+
+    /// What keeps the history or its settings from being read, in words.
+    pub fn trouble(&self) -> Option<String> {
+        self.unread.clone().or_else(|| self.kept.explain())
+    }
+
+    /// Whether the history on disk has not been seen, so its absence means nothing.
+    pub fn unread(&self) -> bool {
+        self.unread.is_some()
+    }
+
+    /// Adds what was recorded meanwhile to what the file holds.
+    fn read_again(&mut self, folder: &Path) -> bool {
+        match load_keeping(folder, &self.entries)
+            .and_then(|saved| forget_if_lost(folder).map(|_| saved))
+        {
+            Ok(saved) => {
+                self.entries = merged(saved, std::mem::take(&mut self.entries));
+                self.unread = None;
+                true
+            }
+            Err(e) => {
+                self.unread = Some(e);
+                false
+            }
+        }
+    }
+
     fn expire(&mut self, cx: &mut Context<Self>) {
-        if self.settings.expire_days == 0 {
+        // Limits that were never read must not delete anything.
+        if self.kept.locked() || self.settings.expire_days == 0 {
             return;
         }
         let limit = chrono::Local::now() - chrono::Days::new(self.settings.expire_days.into());
@@ -374,6 +503,9 @@ impl History {
 
     /// Pinned entries never age out and do not count against the limit.
     fn trim(&mut self, cx: &mut Context<Self>) {
+        if self.kept.locked() {
+            return;
+        }
         let extra: Vec<String> = self
             .entries
             .iter()
@@ -606,6 +738,64 @@ pub fn parse_tags(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_history_that_cannot_be_read_is_left_alone() {
+        use crate::safefile::testing;
+        let dir = testing::folder("clips");
+        let path = dir.join("history.json");
+        assert!(load(&dir).unwrap().is_empty());
+        let saved = r#"[{"Id":"a","Text":"old","Hash":"h","Time":"2024-05-01T10:20:30+08:00","Pinned":true}]"#;
+        std::fs::write(&path, saved).unwrap();
+        std::fs::write(dir.join("kept.png"), "picture").unwrap();
+        let held = testing::lock(&path);
+        assert!(load(&dir).is_err());
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        assert!(dir.join("kept.png").exists());
+
+        // What was recorded meanwhile goes on top and keeps the pin.
+        let old = load(&dir).unwrap();
+        let mut new = old[0].clone();
+        new.pinned = false;
+        let all = merged(old, vec![new]);
+        assert_eq!(all.len(), 1);
+        assert!(all[0].pinned);
+
+        std::fs::write(&path, "[broken").unwrap();
+        assert!(load(&dir).unwrap().is_empty());
+        let aside = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|f| f.file_name().to_string_lossy().contains(".bad-"));
+        assert!(aside);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn writes_report_failure_and_a_lost_history_is_not_a_deletion() {
+        use crate::safefile::testing;
+        use crate::sync::files::{State, load_state, save_state};
+        let data = testing::folder("clips-write");
+        let clips = data.join("Clipboard");
+        write(&clips, &[], 1).unwrap();
+        let held = testing::pin(&clips.join("history.json"));
+        assert!(write(&clips, &[], 2).is_err());
+        drop(held);
+        write(&clips, &[], 2).unwrap();
+
+        let state = State {
+            known_clips: ["a".to_string()].into(),
+            ..Default::default()
+        };
+        save_state(&data, &state).unwrap();
+        forget_if_lost(&clips).unwrap();
+        assert_eq!(load_state(&data).unwrap().known_clips.len(), 1);
+        std::fs::remove_file(clips.join("history.json")).unwrap();
+        forget_if_lost(&clips).unwrap();
+        assert!(load_state(&data).unwrap().known_clips.is_empty());
+        std::fs::remove_dir_all(data).unwrap();
+    }
 
     #[test]
     fn reads_old_history_and_searches_it() {

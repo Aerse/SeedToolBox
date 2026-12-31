@@ -1,5 +1,6 @@
 //! The system monitor's shared state and its always-on-top floating bar.
 
+use crate::store::Kept;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -46,6 +47,7 @@ pub struct OpenSettings;
 
 pub struct Monitor {
     pub settings: Settings,
+    kept: Kept,
     pub last: Option<Sample>,
     /// When the page was last drawn; sampling goes on while it or the bar is visible.
     pub watched: Option<Instant>,
@@ -64,8 +66,10 @@ pub fn shared(cx: &mut App) -> Entity<Monitor> {
     if let Some(shared) = cx.try_global::<Shared>() {
         return shared.0.clone();
     }
+    let (kept, settings) = Kept::json(FILE);
     let monitor = cx.new(|_| Monitor {
-        settings: crate::store::load_json(FILE),
+        settings,
+        kept,
         last: None,
         watched: None,
         sampling: None,
@@ -79,8 +83,8 @@ pub fn shared(cx: &mut App) -> Entity<Monitor> {
 
 impl Monitor {
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = crate::store::save_json(FILE, &self.settings) {
-            crate::toast::show(format!("保存失败：{e}"), cx);
+        if let Err(e) = self.kept.save_over(&mut self.settings) {
+            crate::toast::show(e, cx);
         }
         cx.notify();
     }
